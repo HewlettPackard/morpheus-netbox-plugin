@@ -70,6 +70,7 @@ class NetBoxInventorySourceSpec extends Specification {
 		n1.flagValue
 		n1.keyValue == 'acme-research'
 		n1.serverName == 'n1'
+		n1.tenantMatchKeys == ['acme-research']
 		n1.rawData.gpuModel == 'H200'
 		n1.rawData.deviceType == 'xd670'
 		!snap.byKind('node').find { it.externalId == '22' }.flagValue

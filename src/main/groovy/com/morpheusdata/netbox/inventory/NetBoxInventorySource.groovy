@@ -89,6 +89,7 @@ class NetBoxInventorySource implements InventorySource {
 			rtn.records << new InventoryRecord(kind: 'node', externalId: d.id.toString(), name: d.name, typeValue: d.role?.slug,
 				keyValue: d.tenant?.slug, xRef: d.cluster?.name, flagValue: d.custom_fields?.PROVISIONED == true,
 				numberValue: gpuCount != null ? gpuCount as Double : null, serverName: d.name,
+				tenantMatchKeys: [d.tenant?.slug, d.tenant?.name].findAll().collect { it.toString() },
 				rawData: [site: d.site?.slug, rack: d.rack?.name, deviceType: dt?.slug, gpuModel: gpuModel, gpuCountSource: gpuSource, status: d.status?.value])
 		}
 		for(Map c in data.clusters ?: []) {

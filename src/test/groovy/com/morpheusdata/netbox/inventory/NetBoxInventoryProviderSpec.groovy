@@ -32,6 +32,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 	MorpheusSynchronousAdminService admin = Mock()
 	MorpheusSynchronousUserService userService = Mock()
 	InventorySource source = Mock()
+	List users = []
 	// resolves keys from the plugin's own bundle, like the appliance does
 	static final Properties BUNDLE = new Properties().tap { load(NetBoxInventoryProviderSpec.getResourceAsStream('/i18n/messages.properties')) }
 	MorpheusLocalizationService localization = Stub() {
@@ -49,7 +50,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		services.getAdmin() >> admin
 		services.getLocalization() >> localization
 		admin.getUser() >> userService
-		userService.list(_) >> []
+		userService.list(_) >> { users }
 		computeSite.list(_) >> []
 	}
 
@@ -171,12 +172,65 @@ class NetBoxInventoryProviderSpec extends Specification {
 		InventoryWriter.CATEGORY_MATCH == 'aif.netbox.%'
 	}
 
-	void "nodes link servers from one name query and an ambiguous name stays unlinked"() {
+	void "nodes link only to a server in their own tenant account, with one name query per account"() {
 		given:
 		source.fetch(integration) >> new InventorySnapshot(records: [
-			new InventoryRecord(kind: 'node', externalId: '1', name: 'n1', serverName: 'n1'),
-			new InventoryRecord(kind: 'node', externalId: '2', name: 'dup', serverName: 'dup')
+			new InventoryRecord(kind: 'node', externalId: '1', name: 'n1', serverName: 'n1', tenantMatchKeys: ['acme-research', 'Acme Research']),
+			new InventoryRecord(kind: 'node', externalId: '2', name: 'dup', serverName: 'dup', tenantMatchKeys: ['acme-research']),
+			new InventoryRecord(kind: 'node', externalId: '3', name: 'n3', serverName: 'n3', tenantMatchKeys: ['acme-research']),
+			new InventoryRecord(kind: 'node', externalId: '4', name: 'b1', serverName: 'b1', tenantMatchKeys: ['beta']),
+			new InventoryRecord(kind: 'node', externalId: '5', name: 'n1', serverName: 'n1', tenantMatchKeys: ['nomatch-labs']),
+			new InventoryRecord(kind: 'node', externalId: '6', name: 'n1', serverName: 'n1', tenantMatchKeys: [])
 		])
+		users = [new com.morpheusdata.model.User(account: new Account(id: 5L, name: 'Acme Research', subdomain: 'acme-research')),
+			new com.morpheusdata.model.User(account: new Account(id: 6L, name: 'Beta'))]
+		referenceData.list(_) >> []
+		List<com.morpheusdata.core.data.DataQuery> queries = []
+		List<ReferenceData> created
+
+		when:
+		provider().refresh(integration)
+		Map<String, ReferenceData> rows = created.collectEntries { [(it.externalId): it] }
+		Closure status = { String id -> new groovy.json.JsonSlurper().parseText(rows[id].rawData).linkStatus }
+
+		then:
+		2 * computeServer.list(_) >> { args ->
+			com.morpheusdata.core.data.DataQuery q = args[0]
+			queries << q
+			Long acct = q.filters.find { it.name == 'account.id' }.value as Long
+			List<String> names = q.filters.find { it.name == 'name' && it.operator == 'in' }.value as List<String>
+			// n1 also exists in Beta (6) and in the master account (1); only Acme (5) may be used for Acme nodes
+			List all = [[5L, 161L, 'n1'], [5L, 7L, 'dup'], [5L, 8L, 'dup'], [6L, 300L, 'n1'], [6L, 301L, 'b1'], [1L, 400L, 'n1']]
+			all.findAll { it[0] == acct && it[2] in names }.collect { new com.morpheusdata.model.ComputeServer(id: it[1], name: it[2]) }
+		}
+		queries.collect { q -> q.filters.find { it.name == 'account.id' }.value }.toSet() == [5L, 6L] as Set
+		queries.find { q -> q.filters.find { it.name == 'account.id' }.value == 5L }.filters.find { it.name == 'name' }.value == ['n1', 'dup', 'n3']
+		0 * computeServer.find(_)
+		1 * referenceData.bulkCreate(_) >> { List args ->
+			created = args[0]
+			new BulkCreateResult<ReferenceData>(null, null, created, [])
+		}
+		rows['1'].refType == 'ComputeServer'
+		rows['1'].refId == '161'
+		status('1') == 'linked'
+		rows['2'].refId == null
+		status('2') == 'ambiguous'
+		rows['3'].refId == null
+		status('3') == 'noServer'
+		rows['4'].refId == '301'
+		rows['5'].refId == null
+		status('5') == 'tenantUnmatched'
+		rows['6'].refId == null
+		status('6') == 'noTenant'
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+	}
+
+	void "a same named server in another tenant is not linked"() {
+		given:
+		source.fetch(integration) >> new InventorySnapshot(records: [
+			new InventoryRecord(kind: 'node', externalId: '1', name: 'node01', serverName: 'node01', tenantMatchKeys: ['acme-research'])
+		])
+		users = [new com.morpheusdata.model.User(account: new Account(id: 5L, name: 'Acme Research', subdomain: 'acme-research'))]
 		referenceData.list(_) >> []
 		List<ReferenceData> created
 
@@ -184,19 +238,14 @@ class NetBoxInventoryProviderSpec extends Specification {
 		provider().refresh(integration)
 
 		then:
-		1 * computeServer.list({ it.filters.any { f -> f.name == 'account.id' && f.value == 1L } && it.filters.any { f -> f.name == 'name' && f.operator == 'in' && f.value == ['n1', 'dup'] } }) >> [
-			new com.morpheusdata.model.ComputeServer(id: 161L, name: 'n1'),
-			new com.morpheusdata.model.ComputeServer(id: 7L, name: 'dup'),
-			new com.morpheusdata.model.ComputeServer(id: 8L, name: 'dup')
-		]
-		0 * computeServer.find(_)
+		1 * computeServer.list({ it.filters.find { f -> f.name == 'account.id' }.value == 5L }) >> []
+		0 * computeServer.list(_)
 		1 * referenceData.bulkCreate(_) >> { List args ->
 			created = args[0]
 			new BulkCreateResult<ReferenceData>(null, null, created, [])
 		}
-		created.find { it.externalId == '1' }.refType == 'ComputeServer'
-		created.find { it.externalId == '1' }.refId == '161'
-		created.find { it.externalId == '2' }.refType == null
+		created[0].refId == null
+		new groovy.json.JsonSlurper().parseText(created[0].rawData).linkStatus == 'noServer'
 		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
 	}
 

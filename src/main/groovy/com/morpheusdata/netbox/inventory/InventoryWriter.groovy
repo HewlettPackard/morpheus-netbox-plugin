@@ -23,9 +23,16 @@ class InventoryWriter {
 	static final String NONE = '_none'
 	static final String DEFAULT_TYPE = 'string'
 	static final long USER_PAGE_SIZE = 500
+	static final int SERVER_NAME_BATCH = 500
+	static final String LINKED = 'linked'
+	static final String NO_TENANT = 'noTenant'
+	static final String TENANT_UNMATCHED = 'tenantUnmatched'
+	static final String NO_SERVER = 'noServer'
+	static final String AMBIGUOUS = 'ambiguous'
 
 	MorpheusContext morpheus
-	Map<String, Long> serverIdsByName = [:]
+	// node externalId -> [status, serverId]
+	Map<String, List> serverLinks = [:]
 
 	InventoryWriter(MorpheusContext morpheus) {
 		this.morpheus = morpheus
@@ -41,7 +48,7 @@ class InventoryWriter {
 			.findAll { it.code?.startsWith(SITE_CODE_PREFIX) }
 		guardEmpty(SITE_CODE_PREFIX, snapshot.sites, existingSites)
 		Map<String, Account> accountsByKey = loadAccountsByNameOrSubdomain()
-		serverIdsByName = loadServerIdsByName(account.id, snapshot.records*.serverName.findAll() as List<String>)
+		serverLinks = resolveServerLinks(snapshot.byKind('node'), accountsByKey)
 		for(String kind in KINDS) {
 			syncCategory(account.id, kind, snapshot.byKind(kind), existingByKind[kind], accountsByKey)
 		}
@@ -98,7 +105,9 @@ class InventoryWriter {
 		row.xRef = item.xRef
 		row.flagValue = item.flagValue
 		row.numberValue = item.numberValue
-		row.rawData = item.rawData != null ? JsonOutput.toJson(item.rawData) : null
+		List link = item.serverName ? serverLinks[item.externalId] : null
+		Map raw = link ? (item.rawData ?: [:]) + [linkStatus: link[0]] : item.rawData
+		row.rawData = raw != null ? JsonOutput.toJson(raw) : null
 		row.refType = null
 		row.refId = null
 		if(item.accountMatchKeys) {
@@ -108,12 +117,9 @@ class InventoryWriter {
 				row.refId = match.id.toString()
 			}
 		}
-		if(item.serverName) {
-			Long serverId = findServerIdByName(item.serverName)
-			if(serverId) {
-				row.refType = 'ComputeServer'
-				row.refId = serverId.toString()
-			}
+		if(link && link[1]) {
+			row.refType = 'ComputeServer'
+			row.refId = link[1].toString()
 		}
 		normalize(row)
 	}
@@ -166,18 +172,41 @@ class InventoryWriter {
 		return rtn
 	}
 
-	protected Long findServerIdByName(String name) {
-		return name ? serverIdsByName[name] : null
+	// a node links only to a server in the account matched to its NetBox tenant; one name query per account
+	protected Map<String, List> resolveServerLinks(List<InventoryRecord> nodes, Map<String, Account> accountsByKey) {
+		Map<String, List> rtn = [:]
+		Map<Long, List<InventoryRecord>> nodesByAccount = [:]
+		for(InventoryRecord n in nodes) {
+			if(!n.serverName) continue
+			if(!n.tenantMatchKeys) {
+				rtn[n.externalId] = [NO_TENANT, null]
+				continue
+			}
+			Account match = n.tenantMatchKeys.findResult { accountsByKey[it.toLowerCase()] }
+			if(!match) {
+				rtn[n.externalId] = [TENANT_UNMATCHED, null]
+				continue
+			}
+			nodesByAccount.computeIfAbsent(match.id) { [] } << n
+		}
+		nodesByAccount.each { Long accountId, List<InventoryRecord> accountNodes ->
+			Map<String, List<Long>> idsByName = loadServerIdsByName(accountId, accountNodes*.serverName.unique() as List<String>)
+			for(InventoryRecord n in accountNodes) {
+				List<Long> ids = idsByName[n.serverName] ?: []
+				rtn[n.externalId] = ids.size() == 1 ? [LINKED, ids[0]] : [ids ? AMBIGUOUS : NO_SERVER, null]
+			}
+		}
+		return rtn
 	}
 
-	// one query per refresh; a name shared by several servers is ambiguous and stays unlinked
-	protected Map<String, Long> loadServerIdsByName(Long accountId, List<String> names) {
-		if(!names) return [:]
+	protected Map<String, List<Long>> loadServerIdsByName(Long accountId, List<String> names) {
 		Map<String, List<Long>> idsByName = [:]
-		for(def server in morpheus.services.computeServer.list(new DataQuery().withFilter('account.id', accountId).withFilter('name', 'in', names.unique()))) {
-			idsByName.computeIfAbsent(server.name) { [] } << server.id
+		for(List<String> batch in names.collate(SERVER_NAME_BATCH)) {
+			for(def server in morpheus.services.computeServer.list(new DataQuery().withFilter('account.id', accountId).withFilter('name', 'in', batch))) {
+				idsByName.computeIfAbsent(server.name) { [] } << server.id
+			}
 		}
-		return idsByName.findAll { it.value.size() == 1 }.collectEntries { [(it.key): it.value[0]] } as Map<String, Long>
+		return idsByName
 	}
 
 	protected static void normalize(ReferenceData r) {

@@ -29,6 +29,8 @@ class InventoryRecord {
 	List<String> accountMatchKeys
 	// node: Morpheus ComputeServer name to link
 	String serverName
+	// node: NetBox tenant slug and name; the server is looked up only in the matching Morpheus account
+	List<String> tenantMatchKeys
 }
 
 class InventorySite {

@@ -35,6 +35,8 @@ A **NetBox Inventory** integration (master tenant only) syncs tenants, racks, cl
 
 Node GPU count follows the Composer NetBox importer: the number of GPU child devices installed in the node's device bays (`/api/dcim/device-bays/` `device` and `installed_device`, where the child's device type has custom field `DEVICE_KIND` = `GPU`, such as `<node>-GPU<N>` of type H200). GPU model is the child device type model, else the device custom field `GPU_MODEL`. A node with no GPU children falls back to the device type custom field `GPU_COUNT`, else the count is unknown. Node `rawData.gpuCountSource` is `children`, `deviceType` or `none`; GPU child devices are never synced as nodes.
 
+A node row links to a Morpheus server (`refType` `ComputeServer`) only when the node has a NetBox tenant, that tenant matches a Morpheus account (by slug or name, as for tenant rows), and exactly one server in that account has the node's name. This relies on Composer naming the server like the NetBox device. Servers in other accounts are never linked, even with the same name. Node `rawData.linkStatus` gives the reason: `linked`, `noTenant`, `tenantUnmatched`, `noServer` or `ambiguous` (several servers share the name). The lookup is one name query per matched account per refresh.
+
 Cluster GPU data is stored as structured values, never as display text:
 
 - `value`: `complete` (every node has a GPU count), `partial` (some do) or `none` (no node has one, or no nodes)
@@ -45,7 +47,7 @@ Readers format it with the plugin bundle keys: `netbox.inventory.gpu.complete` w
 
 Limitations:
 
-- The integration must belong to the master tenant; verify and refresh fail with an error otherwise, because tenant matching reads across tenants. Server links only match servers owned by the master tenant.
+- The integration must belong to the master tenant; verify and refresh fail with an error otherwise, because tenant matching reads across tenants.
 - Tenants are matched by name or subdomain through the user list (plugin-api 1.7 has no account service), so a tenant with no users does not match.
 - A fetch or write failure keeps the last good data and sets the integration status to error. This includes a failed tenant lookup and an empty NetBox answer for a category (or sites) that has rows in Morpheus; emptying a category on purpose therefore needs its rows removed by hand.
 - Deleting the integration leaves its rows and sites in place.
