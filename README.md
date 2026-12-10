@@ -29,6 +29,25 @@ Morpheus synchronises the following NetBox resources for inventory:
 - Prefixes (`/api/ipam/prefixes/`)
 - IP address allocations
 
+### AI Factory Inventory
+
+A **NetBox Inventory** integration (master tenant only) syncs tenants, racks, clusters and `gpu-node` devices into ReferenceData (categories `aif.netbox.tenant`, `aif.netbox.rack`, `aif.netbox.cluster`, `aif.netbox.node`; match `aif.netbox.%`) and NetBox sites into ComputeSite rows (code `aif.netbox.site.<id>`).
+
+Cluster GPU data is stored as structured values, never as display text:
+
+- `value`: `complete` (every node has a GPU count), `partial` (some do) or `none` (no node has one, or no nodes)
+- `numberValue`: sum of the known GPU counts (null for `none`)
+- `rawData`: `nodes`, `nodesWithoutGpuCount`, `missingGpuCountDeviceTypes` (device type slugs with no `GPU_COUNT`)
+
+Readers format it with the plugin bundle keys: `netbox.inventory.gpu.complete` with `{0}` total (`20 GPUs`), `netbox.inventory.gpu.partial` with total, nodesWithoutGpuCount, nodes (`16+ GPUs (1 of 3 nodes has no GPU count)`), and `netbox.inventory.gpu.none` (`unknown`).
+
+Limitations:
+
+- The integration must belong to the master tenant; verify and refresh fail with an error otherwise, because tenant matching reads across tenants. Server links only match servers owned by the master tenant.
+- Tenants are matched by name or subdomain through the user list (plugin-api 1.7 has no account service), so a tenant with no users does not match.
+- A fetch or write failure keeps the last good data and sets the integration status to error. This includes a failed tenant lookup and an empty NetBox answer for a category (or sites) that has rows in Morpheus; emptying a category on purpose therefore needs its rows removed by hand.
+- Deleting the integration leaves its rows and sites in place.
+
 ---
 
 ## Requirements
