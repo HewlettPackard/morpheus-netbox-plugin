@@ -24,6 +24,7 @@ class InventoryWriter {
 	static final String DEFAULT_TYPE = 'string'
 
 	MorpheusContext morpheus
+	Map<String, Long> serverIdsByName = [:]
 
 	InventoryWriter(MorpheusContext morpheus) {
 		this.morpheus = morpheus
@@ -31,6 +32,7 @@ class InventoryWriter {
 
 	void write(Account account, InventorySnapshot snapshot) {
 		Map<String, Account> accountsByKey = loadAccountsByNameOrSubdomain()
+		serverIdsByName = loadServerIdsByName(snapshot.records*.serverName.findAll() as List<String>)
 		for(String kind in KINDS) {
 			syncCategory(account.id, kind, snapshot.byKind(kind), accountsByKey)
 		}
@@ -112,14 +114,16 @@ class InventoryWriter {
 				if(site.name != s.name || site.location != s.location) {
 					site.name = s.name
 					site.location = s.location
-					morpheus.services.computeSite.save(site)
+					if(!morpheus.services.computeSite.save(site)) throw new InventoryException(InventoryErrors.BULK, [SITE_CODE_PREFIX, 'save', code])
 				}
 			} else {
-				morpheus.services.computeSite.create(new ComputeSite(account: account, code: code, name: s.name, location: s.location))
+				if(!morpheus.services.computeSite.create(new ComputeSite(account: account, code: code, name: s.name, location: s.location))) {
+					throw new InventoryException(InventoryErrors.BULK, [SITE_CODE_PREFIX, 'create', code])
+				}
 			}
 		}
 		for(ComputeSite gone in byCode.values()) {
-			morpheus.services.computeSite.remove(gone)
+			if(!morpheus.services.computeSite.remove(gone)) throw new InventoryException(InventoryErrors.BULK, [SITE_CODE_PREFIX, 'remove', gone.code])
 		}
 	}
 
@@ -140,8 +144,17 @@ class InventoryWriter {
 	}
 
 	protected Long findServerIdByName(String name) {
-		if(!name) return null
-		return morpheus.services.computeServer.find(new DataQuery().withFilter('name', name))?.id
+		return name ? serverIdsByName[name] : null
+	}
+
+	// one query per refresh; a name shared by several servers is ambiguous and stays unlinked
+	protected Map<String, Long> loadServerIdsByName(List<String> names) {
+		if(!names) return [:]
+		Map<String, List<Long>> idsByName = [:]
+		for(def server in morpheus.services.computeServer.list(new DataQuery().withFilter('name', 'in', names.unique()))) {
+			idsByName.computeIfAbsent(server.name) { [] } << server.id
+		}
+		return idsByName.findAll { it.value.size() == 1 }.collectEntries { [(it.key): it.value[0]] } as Map<String, Long>
 	}
 
 	protected static void normalize(ReferenceData r) {

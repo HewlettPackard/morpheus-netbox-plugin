@@ -170,4 +170,48 @@ class NetBoxInventoryProviderSpec extends Specification {
 		expect:
 		InventoryWriter.CATEGORY_MATCH == 'aif.netbox.%'
 	}
+
+	void "nodes link servers from one name query and an ambiguous name stays unlinked"() {
+		given:
+		source.fetch(integration) >> new InventorySnapshot(records: [
+			new InventoryRecord(kind: 'node', externalId: '1', name: 'n1', serverName: 'n1'),
+			new InventoryRecord(kind: 'node', externalId: '2', name: 'dup', serverName: 'dup')
+		])
+		referenceData.list(_) >> []
+		List<ReferenceData> created
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		1 * computeServer.list({ it.filters.any { f -> f.name == 'name' && f.operator == 'in' && f.value == ['n1', 'dup'] } }) >> [
+			new com.morpheusdata.model.ComputeServer(id: 161L, name: 'n1'),
+			new com.morpheusdata.model.ComputeServer(id: 7L, name: 'dup'),
+			new com.morpheusdata.model.ComputeServer(id: 8L, name: 'dup')
+		]
+		0 * computeServer.find(_)
+		1 * referenceData.bulkCreate(_) >> { List args ->
+			created = args[0]
+			new BulkCreateResult<ReferenceData>(null, null, created, [])
+		}
+		created.find { it.externalId == '1' }.refType == 'ComputeServer'
+		created.find { it.externalId == '1' }.refId == '161'
+		created.find { it.externalId == '2' }.refType == null
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+	}
+
+	void "a failed site create marks the integration in error instead of reporting ok"() {
+		given:
+		source.fetch(integration) >> new InventorySnapshot(sites: [new InventorySite(externalId: '3', name: 'Lab', location: 'lab')])
+		referenceData.list(_) >> []
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		1 * computeSite.create(_) >> null
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			'NetBox inventory write failed: Saving aif.netbox.site. rows (create) failed: aif.netbox.site.3') >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
 }

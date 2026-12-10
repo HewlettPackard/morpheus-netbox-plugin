@@ -100,9 +100,20 @@ class NetBoxInventorySource implements InventorySource {
 		while(next) {
 			Map page = netboxGet(integration, next)
 			rtn.addAll(page.results as List<Map>)
-			next = page.next ? new URI(page.next as String).with { it.rawPath + '?' + it.rawQuery } : null
+			next = page.next ? relativeNext(integration.serviceUrl, page.next as String) : null
 		}
 		return rtn
+	}
+
+	// follow next on the configured base URL only (keeps the token on that host), dropping any base path prefix NetBox echoes back
+	static String relativeNext(String serviceUrl, String next) {
+		URI nextUri = new URI(next)
+		String basePath = new URI(serviceUrl?.replaceAll('/+$', '') ?: '').rawPath ?: ''
+		String path = nextUri.rawPath
+		if(basePath && path.startsWith(basePath + '/')) {
+			path = path.substring(basePath.length())
+		}
+		return nextUri.rawQuery ? "${path}?${nextUri.rawQuery}".toString() : path
 	}
 
 	protected Map netboxGet(AccountIntegration integration, String path) {

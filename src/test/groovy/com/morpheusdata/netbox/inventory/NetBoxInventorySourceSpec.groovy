@@ -67,4 +67,15 @@ class NetBoxInventorySourceSpec extends Specification {
 		snap.sites*.externalId == ['3']
 		snap.sites[0].location == 'aif-lab-site'
 	}
+
+	void "next links are made relative to the configured base url, including a path prefix"() {
+		expect:
+		NetBoxInventorySource.relativeNext(base, next) == expected
+
+		where:
+		base                           | next                                                                  | expected
+		'https://nb.example'           | 'https://nb.example/api/dcim/devices/?limit=1000&offset=1000'         | '/api/dcim/devices/?limit=1000&offset=1000'
+		'https://nb.example/netbox/'   | 'https://nb.example/netbox/api/dcim/devices/?limit=1000&offset=1000'  | '/api/dcim/devices/?limit=1000&offset=1000'
+		'https://proxy.example/netbox' | 'http://internal:8000/netbox/api/dcim/racks/?offset=1000'             | '/api/dcim/racks/?offset=1000'
+	}
 }
