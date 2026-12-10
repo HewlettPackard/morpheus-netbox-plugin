@@ -11,8 +11,10 @@ apply plugin: 'com.github.johnrengelman.shadow'
 apply plugin: 'com.bertramlabs.asset-pipeline'
 
 group = 'com.morpheusdata.netbox'
-sourceCompatibility = '1.11'
-targetCompatibility = '1.11'
+java {
+	sourceCompatibility = JavaVersion.VERSION_17
+	targetCompatibility = JavaVersion.VERSION_17
+}
 ext.isReleaseVersion = !version.endsWith("SNAPSHOT")
 
 repositories {
@@ -25,11 +27,16 @@ repositories {
 
 configurations {
 	provided
+	all {
+		exclude group: 'org.codehaus.groovy'
+	}
 }
 
 dependencies {
 	provided "com.morpheusdata:morpheus-plugin-api:$plugincore"
-	provided "org.codehaus.groovy:groovy-all:$groovyVersion"
+	provided "org.apache.groovy:groovy:$groovyVersion"
+	provided "org.apache.groovy:groovy-json:$groovyVersion"
+	provided "org.apache.groovy:groovy-templates:$groovyVersion"
 	implementation 'commons-beanutils:commons-beanutils:1.9.3'
 	implementation "org.slf4j:slf4j-api:$slf4jVersion"
 	implementation "org.slf4j:slf4j-parent:$slf4jVersion"
@@ -42,9 +49,12 @@ dependencies {
 	testImplementation 'org.apache.httpcomponents:httpcore:4.4.5'
 	testImplementation "org.slf4j:slf4j-parent:$slf4jVersion"
 
-	testImplementation "org.codehaus.groovy:groovy-all:$groovyVersion"
-	testImplementation 'net.bytebuddy:byte-buddy:1.9.3'
-	testImplementation 'org.objenesis:objenesis:2.6'
+	testImplementation "com.morpheusdata:morpheus-plugin-api:$plugincore"
+	testImplementation "org.apache.groovy:groovy:$groovyVersion"
+	testImplementation "org.apache.groovy:groovy-json:$groovyVersion"
+	testImplementation "org.apache.groovy:groovy-templates:$groovyVersion"
+	testImplementation 'net.bytebuddy:byte-buddy:1.14.12'
+	testImplementation 'org.objenesis:objenesis:3.3'
 	testImplementation "org.spockframework:spock-core:$spockVersion"
 	testImplementation 'cglib:cglib-nodep:3.2.12'
 }
@@ -86,6 +96,7 @@ task(console, dependsOn: 'classes', type: JavaExec) {
 }
 
 test {
+	useJUnitPlatform()
 	testLogging {
 		exceptionFormat = 'full'
 		showStandardStreams = true
