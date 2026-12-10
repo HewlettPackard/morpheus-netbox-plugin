@@ -16,6 +16,7 @@
 package com.morpheusdata.netbox
 
 import com.morpheusdata.core.Plugin
+import com.morpheusdata.netbox.inventory.NetBoxInventoryProvider
 
 class NetBoxPlugin extends Plugin {
 
@@ -28,6 +29,7 @@ class NetBoxPlugin extends Plugin {
 	void initialize() {
 		NetBoxProvider netboxProvider = new NetBoxProvider(this, morpheus)
 		this.pluginProviders.put("netbox", netboxProvider)
+		this.registerProvider(new NetBoxInventoryProvider(this, morpheus))
 		this.setName("NetBox")
 	}
 

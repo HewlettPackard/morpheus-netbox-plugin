@@ -1,0 +1,131 @@
+package com.morpheusdata.netbox.inventory
+
+import com.morpheusdata.core.BulkCreateResult
+import com.morpheusdata.core.MorpheusAsyncServices
+import com.morpheusdata.core.MorpheusContext
+import com.morpheusdata.core.MorpheusServices
+import com.morpheusdata.core.Plugin
+import com.morpheusdata.core.integration.MorpheusIntegrationService
+import com.morpheusdata.core.synchronous.MorpheusSynchronousComputeSiteService
+import com.morpheusdata.core.synchronous.MorpheusSynchronousReferenceDataService
+import com.morpheusdata.core.synchronous.admin.MorpheusSynchronousAdminService
+import com.morpheusdata.core.synchronous.admin.MorpheusSynchronousUserService
+import com.morpheusdata.core.synchronous.compute.MorpheusSynchronousComputeServerService
+import com.morpheusdata.model.Account
+import com.morpheusdata.model.AccountIntegration
+import com.morpheusdata.model.ReferenceData
+import io.reactivex.rxjava3.core.Completable
+import spock.lang.Specification
+
+class NetBoxInventoryProviderSpec extends Specification {
+
+	MorpheusContext morpheus = Mock()
+	MorpheusAsyncServices async = Mock()
+	MorpheusIntegrationService integrationService = Mock()
+	MorpheusServices services = Mock()
+	MorpheusSynchronousReferenceDataService referenceData = Mock()
+	MorpheusSynchronousComputeSiteService computeSite = Mock()
+	MorpheusSynchronousComputeServerService computeServer = Mock()
+	MorpheusSynchronousAdminService admin = Mock()
+	MorpheusSynchronousUserService userService = Mock()
+	InventorySource source = Mock()
+	AccountIntegration integration = new AccountIntegration(name: 'nb', account: new Account(id: 1L))
+
+	void setup() {
+		morpheus.getAsync() >> async
+		async.getIntegration() >> integrationService
+		morpheus.getServices() >> services
+		services.getReferenceData() >> referenceData
+		services.getComputeSite() >> computeSite
+		services.getComputeServer() >> computeServer
+		services.getAdmin() >> admin
+		admin.getUser() >> userService
+		userService.list(_) >> []
+		computeSite.list(_) >> []
+	}
+
+	NetBoxInventoryProvider provider() {
+		new NetBoxInventoryProvider(Mock(Plugin), morpheus, source)
+	}
+
+	void "fetch failure keeps last good data and reports the exception class when it has no message"() {
+		given:
+		source.fetch(integration) >> { throw new ConnectException() }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		0 * referenceData._
+		0 * computeSite.create(_)
+		0 * computeSite.save(_)
+		0 * computeSite.remove(_)
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			'NetBox refresh failed: java.net.ConnectException') >> Completable.complete()
+	}
+
+	void "bad token keeps last good data and reports the HTTP status"() {
+		given:
+		source.fetch(integration) >> { throw new IllegalStateException('HTTP 403 from /api/tenancy/tenants/?limit=1000') }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		0 * referenceData._
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			'NetBox refresh failed: HTTP 403 from /api/tenancy/tenants/?limit=1000') >> Completable.complete()
+	}
+
+	void "new rows get non null type keyValue value and a failed bulk create marks the integration in error"() {
+		given:
+		InventorySnapshot snap = new InventorySnapshot(records: [new InventoryRecord(kind: 'rack', externalId: '4', name: 'X1001')])
+		source.fetch(integration) >> snap
+		referenceData.list(_) >> []
+		List<ReferenceData> created
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		1 * referenceData.bulkCreate(_) >> { List args ->
+			created = args[0]
+			new BulkCreateResult<ReferenceData>('fail', 'not-null', [], created)
+		}
+		created.size() == 1
+		created[0].category == 'aif.netbox.rack'
+		created[0].code == 'aif.netbox.rack.4'
+		created[0].type == 'string'
+		created[0].keyValue == '_none'
+		created[0].value == '_none'
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			{ it.startsWith('NetBox inventory write failed: create aif.netbox.rack failed') }) >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
+
+	void "existing rows are updated when changed, kept when unchanged, and removed when gone"() {
+		given:
+		ReferenceData same = new ReferenceData(externalId: '1', name: 'same', type: 'string', keyValue: '_none', value: '_none', category: 'aif.netbox.rack')
+		ReferenceData changed = new ReferenceData(externalId: '2', name: 'old', type: 'string', keyValue: '_none', value: '_none', category: 'aif.netbox.rack')
+		ReferenceData gone = new ReferenceData(externalId: '3', name: 'gone', type: 'string', keyValue: '_none', value: '_none', category: 'aif.netbox.rack')
+		source.fetch(integration) >> new InventorySnapshot(records: [
+			new InventoryRecord(kind: 'rack', externalId: '1', name: 'same'),
+			new InventoryRecord(kind: 'rack', externalId: '2', name: 'new')
+		])
+		referenceData.list(_) >> { args -> args[0].filters.any { it.value == 'aif.netbox.rack' } ? [same, changed, gone] : [] }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		0 * referenceData.bulkCreate(_)
+		1 * referenceData.bulkSave({ it*.externalId == ['2'] && it[0].name == 'new' }) >> new com.morpheusdata.core.BulkSaveResult<ReferenceData>(null, null, [changed], [])
+		1 * referenceData.bulkRemove({ it*.externalId == ['3'] }) >> new com.morpheusdata.core.BulkRemoveResult<ReferenceData>(null, null, [])
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+	}
+
+	void "the reader category match carries the trailing wildcard"() {
+		expect:
+		InventoryWriter.CATEGORY_MATCH == 'aif.netbox.%'
+	}
+}

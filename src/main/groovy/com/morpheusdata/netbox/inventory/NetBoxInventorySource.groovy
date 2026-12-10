@@ -1,0 +1,122 @@
+package com.morpheusdata.netbox.inventory
+
+import com.morpheusdata.model.AccountIntegration
+import groovy.json.JsonSlurper
+import groovy.util.logging.Slf4j
+
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+
+@Slf4j
+class NetBoxInventorySource implements InventorySource {
+
+	static final Duration HTTP_TIMEOUT = Duration.ofSeconds(15)
+	static final int PAGE_SIZE = 1000
+	static final String GPU_NODE_ROLE = 'gpu-node'
+	static final String GPU_UNKNOWN = 'unknown'
+
+	@Override
+	void verify(AccountIntegration integration) {
+		netboxGet(integration, '/api/status/')
+	}
+
+	@Override
+	InventorySnapshot fetch(AccountIntegration integration) {
+		Map<String, List<Map>> data = [
+			tenants: netboxList(integration, '/api/tenancy/tenants/'),
+			sites: netboxList(integration, '/api/dcim/sites/'),
+			racks: netboxList(integration, '/api/dcim/racks/'),
+			deviceTypes: netboxList(integration, '/api/dcim/device-types/'),
+			nodes: netboxList(integration, "/api/dcim/devices/?role=${GPU_NODE_ROLE}"),
+			clusters: netboxList(integration, '/api/virtualization/clusters/')
+		]
+		return map(data)
+	}
+
+	static InventorySnapshot map(Map<String, List<Map>> data) {
+		InventorySnapshot rtn = new InventorySnapshot()
+		Map<Long, Map> deviceTypes = (data.deviceTypes ?: []).collectEntries { [(it.id as Long): it] }
+		Map<Long, List<Integer>> gpuCountsByCluster = [:]
+		for(Map t in data.tenants ?: []) {
+			rtn.records << new InventoryRecord(kind: 'tenant', externalId: t.id.toString(), name: t.name, keyValue: t.slug,
+				value: t.custom_fields?.TENANT_UUID, accountMatchKeys: [t.slug, t.name].findAll().collect { it.toString() })
+		}
+		for(Map r in data.racks ?: []) {
+			rtn.records << new InventoryRecord(kind: 'rack', externalId: r.id.toString(), name: r.name, xRef: r.site?.slug)
+		}
+		for(Map d in data.nodes ?: []) {
+			Map dt = deviceTypes[d.device_type?.id as Long]
+			Integer gpuCount = gpuCountOf(dt)
+			if(d.cluster?.id != null) {
+				gpuCountsByCluster.computeIfAbsent(d.cluster.id as Long) { [] } << gpuCount
+			}
+			rtn.records << new InventoryRecord(kind: 'node', externalId: d.id.toString(), name: d.name, typeValue: d.role?.slug,
+				keyValue: d.tenant?.slug, xRef: d.cluster?.name, flagValue: d.custom_fields?.PROVISIONED == true,
+				numberValue: gpuCount != null ? gpuCount as Double : null, serverName: d.name,
+				rawData: [site: d.site?.slug, rack: d.rack?.name, deviceType: dt?.slug, gpuModel: d.custom_fields?.GPU_MODEL, status: d.status?.value])
+		}
+		for(Map c in data.clusters ?: []) {
+			List<Integer> counts = gpuCountsByCluster[c.id as Long] ?: []
+			Integer known = counts.findAll { it != null }.sum(0) as Integer
+			rtn.records << new InventoryRecord(kind: 'cluster', externalId: c.id.toString(), name: c.name, typeValue: c.type?.slug,
+				keyValue: c.tenant?.slug, value: gpuSummary(counts), numberValue: counts.any { it != null } ? known as Double : null,
+				rawData: [nodes: counts.size(), nodesWithoutGpuCount: counts.count { it == null }])
+		}
+		for(Map s in data.sites ?: []) {
+			rtn.sites << new InventorySite(externalId: s.id.toString(), name: s.name, location: s.slug)
+		}
+		return rtn
+	}
+
+	static Integer gpuCountOf(Map deviceType) {
+		def raw = deviceType?.custom_fields?.GPU_COUNT
+		return raw != null ? raw as Integer : null
+	}
+
+	/**
+	 * Sum when every node has a count, "N+ (x of y nodes has no GPU count)" when some do not,
+	 * "unknown" when none do.
+	 */
+	static String gpuSummary(List<Integer> counts) {
+		List<Integer> known = (counts ?: []).findAll { it != null }
+		if(!known) {
+			return GPU_UNKNOWN
+		}
+		Integer total = known.sum() as Integer
+		Integer missing = counts.size() - known.size()
+		if(missing == 0) {
+			return total.toString()
+		}
+		String verb = missing == 1 ? 'has' : 'have'
+		return "${total}+ (${missing} of ${counts.size()} nodes ${verb} no GPU count)".toString()
+	}
+
+	protected List<Map> netboxList(AccountIntegration integration, String path) {
+		List<Map> rtn = []
+		String sep = path.contains('?') ? '&' : '?'
+		String next = "${path}${sep}limit=${PAGE_SIZE}".toString()
+		while(next) {
+			Map page = netboxGet(integration, next)
+			rtn.addAll(page.results as List<Map>)
+			next = page.next ? new URI(page.next as String).with { it.rawPath + '?' + it.rawQuery } : null
+		}
+		return rtn
+	}
+
+	protected Map netboxGet(AccountIntegration integration, String path) {
+		String base = integration.serviceUrl?.replaceAll('/+$', '')
+		String token = integration.credentialData?.password ?: integration.serviceToken
+		HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+			.timeout(HTTP_TIMEOUT)
+			.header('Authorization', "Token ${token}".toString())
+			.header('Accept', 'application/json')
+			.GET().build()
+		HttpResponse<String> resp = HttpClient.newBuilder().connectTimeout(HTTP_TIMEOUT).build().send(req, HttpResponse.BodyHandlers.ofString())
+		if(resp.statusCode() != 200) {
+			throw new IllegalStateException("HTTP ${resp.statusCode()} from ${path}")
+		}
+		return new JsonSlurper().parseText(resp.body()) as Map
+	}
+}
