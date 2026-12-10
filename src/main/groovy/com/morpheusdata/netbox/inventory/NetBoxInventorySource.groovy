@@ -115,7 +115,7 @@ class NetBoxInventorySource implements InventorySource {
 			.GET().build()
 		HttpResponse<String> resp = HttpClient.newBuilder().connectTimeout(HTTP_TIMEOUT).build().send(req, HttpResponse.BodyHandlers.ofString())
 		if(resp.statusCode() != 200) {
-			throw new IllegalStateException("HTTP ${resp.statusCode()} from ${path}")
+			throw new InventoryException(InventoryErrors.HTTP, [resp.statusCode().toString(), path])
 		}
 		return new JsonSlurper().parseText(resp.body()) as Map
 	}

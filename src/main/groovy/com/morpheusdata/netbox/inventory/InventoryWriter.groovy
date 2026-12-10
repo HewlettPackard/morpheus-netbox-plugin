@@ -60,15 +60,15 @@ class InventoryWriter {
 		}
 		if(adds) {
 			def res = morpheus.services.referenceData.bulkCreate(adds)
-			if(!res.success) throw new IllegalStateException("create ${category} failed: ${res.msg}")
+			if(!res.success) throw new InventoryException(InventoryErrors.BULK, [category, 'create', res.msg?.toString()])
 		}
 		if(updates) {
 			def res = morpheus.services.referenceData.bulkSave(updates)
-			if(!res.success) throw new IllegalStateException("save ${category} failed: ${res.msg}")
+			if(!res.success) throw new InventoryException(InventoryErrors.BULK, [category, 'save', res.msg?.toString()])
 		}
 		if(byExternalId) {
 			def res = morpheus.services.referenceData.bulkRemove(byExternalId.values() as List)
-			if(!res.success) throw new IllegalStateException("remove ${category} failed: ${res.msg}")
+			if(!res.success) throw new InventoryException(InventoryErrors.BULK, [category, 'remove', res.msg?.toString()])
 		}
 		log.info("NetBox inventory ${category}: added ${adds.size()} updated ${updates.size()} removed ${byExternalId.size()}")
 	}

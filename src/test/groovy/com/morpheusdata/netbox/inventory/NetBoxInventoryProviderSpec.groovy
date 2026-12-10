@@ -6,6 +6,7 @@ import com.morpheusdata.core.MorpheusContext
 import com.morpheusdata.core.MorpheusServices
 import com.morpheusdata.core.Plugin
 import com.morpheusdata.core.integration.MorpheusIntegrationService
+import com.morpheusdata.core.localization.MorpheusLocalizationService
 import com.morpheusdata.core.synchronous.MorpheusSynchronousComputeSiteService
 import com.morpheusdata.core.synchronous.MorpheusSynchronousReferenceDataService
 import com.morpheusdata.core.synchronous.admin.MorpheusSynchronousAdminService
@@ -16,6 +17,8 @@ import com.morpheusdata.model.AccountIntegration
 import com.morpheusdata.model.ReferenceData
 import io.reactivex.rxjava3.core.Completable
 import spock.lang.Specification
+
+import java.text.MessageFormat
 
 class NetBoxInventoryProviderSpec extends Specification {
 
@@ -29,6 +32,11 @@ class NetBoxInventoryProviderSpec extends Specification {
 	MorpheusSynchronousAdminService admin = Mock()
 	MorpheusSynchronousUserService userService = Mock()
 	InventorySource source = Mock()
+	// resolves keys from the plugin's own bundle, like the appliance does
+	static final Properties BUNDLE = new Properties().tap { load(NetBoxInventoryProviderSpec.getResourceAsStream('/i18n/messages.properties')) }
+	MorpheusLocalizationService localization = Stub() {
+		get(_, _, _) >> { String key, List args, String fallback -> BUNDLE[key] ? new MessageFormat(BUNDLE[key] as String).format(args as Object[]) : fallback }
+	}
 	AccountIntegration integration = new AccountIntegration(name: 'nb', account: new Account(id: 1L))
 
 	void setup() {
@@ -39,6 +47,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		services.getComputeSite() >> computeSite
 		services.getComputeServer() >> computeServer
 		services.getAdmin() >> admin
+		services.getLocalization() >> localization
 		admin.getUser() >> userService
 		userService.list(_) >> []
 		computeSite.list(_) >> []
@@ -99,7 +108,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		created[0].keyValue == '_none'
 		created[0].value == '_none'
 		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
-			{ it.startsWith('NetBox inventory write failed: create aif.netbox.rack failed') }) >> Completable.complete()
+			{ it.startsWith('NetBox inventory write failed: Saving aif.netbox.rack rows (create) failed: ') }) >> Completable.complete()
 		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
 	}
 
@@ -122,6 +131,39 @@ class NetBoxInventoryProviderSpec extends Specification {
 		1 * referenceData.bulkSave({ it*.externalId == ['2'] && it[0].name == 'new' }) >> new com.morpheusdata.core.BulkSaveResult<ReferenceData>(null, null, [changed], [])
 		1 * referenceData.bulkRemove({ it*.externalId == ['3'] }) >> new com.morpheusdata.core.BulkRemoveResult<ReferenceData>(null, null, [])
 		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+	}
+
+	void "a page failure mid fetch writes nothing and reports the localized HTTP error"() {
+		given:
+		NetBoxInventorySourcePagingSpec.FakeNetBox nb = new NetBoxInventorySourcePagingSpec.FakeNetBox(
+			data: ['/api/dcim/devices/': NetBoxInventorySourcePagingSpec.devices(2500)], failOn: 'offset=2000')
+		NetBoxInventoryProvider provider = new NetBoxInventoryProvider(Mock(Plugin), morpheus, nb)
+
+		when:
+		provider.refresh(integration)
+
+		then:
+		0 * referenceData._
+		0 * computeSite.create(_)
+		0 * computeSite.remove(_)
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			{ it ==~ /NetBox refresh failed: HTTP 500 from \/api\/dcim\/devices\/\?role=gpu-node&limit=1000&offset=2000/ }) >> Completable.complete()
+	}
+
+	void "names, labels and the connection error come from the bundle"() {
+		given:
+		source.verify(integration) >> { throw new InventoryException(InventoryErrors.HTTP, ['403', '/api/status/']) }
+		NetBoxInventoryProvider provider = provider()
+
+		when:
+		def resp = provider.verifyAccountIntegration(integration, [:])
+
+		then:
+		provider.name == 'NetBox Inventory'
+		provider.optionTypes*.fieldCode == ['netbox.inventory.label.url', 'netbox.inventory.label.token']
+		!resp.success
+		resp.msg == 'NetBox connection failed: HTTP 403 from /api/status/'
+		resp.errors.serviceUrl == 'HTTP 403 from /api/status/'
 	}
 
 	void "the reader category match carries the trailing wildcard"() {

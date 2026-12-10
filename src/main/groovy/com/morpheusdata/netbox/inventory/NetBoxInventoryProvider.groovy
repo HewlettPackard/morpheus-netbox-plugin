@@ -40,7 +40,7 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 	String getCode() { PROVIDER_CODE }
 
 	@Override
-	String getName() { 'NetBox Inventory' }
+	String getName() { localized(InventoryErrors.NAME) }
 
 	@Override
 	String getCategory() { AccountIntegration.Category.cmdb.toString() }
@@ -51,16 +51,17 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 	@Override
 	List<OptionType> getOptionTypes() {
 		[
-			new OptionType(name: 'URL', code: 'netbox-inventory-url', fieldName: 'serviceUrl', fieldContext: 'domain', fieldLabel: 'URL',
+			new OptionType(name: 'URL', code: 'netbox-inventory-url', fieldName: 'serviceUrl', fieldContext: 'domain', fieldLabel: 'URL', fieldCode: InventoryErrors.URL_LABEL,
 				inputType: OptionType.InputType.TEXT, required: true, displayOrder: 0),
-			new OptionType(name: 'Token', code: 'netbox-inventory-token', fieldName: 'serviceToken', fieldContext: 'domain', fieldLabel: 'API Token',
+			new OptionType(name: 'Token', code: 'netbox-inventory-token', fieldName: 'serviceToken', fieldContext: 'domain', fieldLabel: 'API Token', fieldCode: InventoryErrors.TOKEN_LABEL,
 				inputType: OptionType.InputType.PASSWORD, required: true, displayOrder: 1)
 		]
 	}
 
 	@Override
 	HTMLResponse renderTemplate(AccountIntegration integration) {
-		HTMLResponse.success("<p>NetBox inventory: ${integration.name?.replace('&', '&amp;')?.replace('<', '&lt;')?.replace('>', '&gt;')}</p>".toString())
+		String name = integration.name?.replace('&', '&amp;')?.replace('<', '&lt;')?.replace('>', '&gt;')
+		HTMLResponse.success("<p>${localized(InventoryErrors.TEMPLATE_SUMMARY, [name])}</p>".toString())
 	}
 
 	@Override
@@ -69,8 +70,8 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 			source.verify(integration)
 			return ServiceResponse.success(integration)
 		} catch(Exception e) {
-			String msg = InventoryErrors.describe(e)
-			return ServiceResponse.error("NetBox connection failed: ${msg}".toString(), [serviceUrl: msg])
+			String msg = InventoryErrors.describe(e, morpheus.services.localization)
+			return ServiceResponse.error(localized(InventoryErrors.CONNECTION, [msg]), [serviceUrl: msg])
 		}
 	}
 
@@ -81,21 +82,26 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 			snapshot = source.fetch(integration)
 		} catch(Exception e) {
 			// keep last good data: nothing is written when the fetch fails
-			fail(integration, 'NetBox refresh failed', e)
+			fail(integration, InventoryErrors.REFRESH, e)
 			return
 		}
 		try {
 			writer.write(integration.account, snapshot)
 		} catch(Exception e) {
-			fail(integration, 'NetBox inventory write failed', e)
+			fail(integration, InventoryErrors.WRITE, e)
 			return
 		}
 		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null).blockingAwait()
 	}
 
-	protected void fail(AccountIntegration integration, String prefix, Exception e) {
-		String msg = "${prefix}: ${InventoryErrors.describe(e)}".toString()
+	protected void fail(AccountIntegration integration, String key, Exception e) {
+		String msg = localized(key, [InventoryErrors.describe(e, morpheus.services.localization)])
 		log.error("${msg} (${integration.name})", e)
 		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error, msg).blockingAwait()
+	}
+
+	// key as fallback: getName runs at registration, possibly before plugin messages are merged
+	protected String localized(String key, List<String> args = null) {
+		return morpheus.services.localization.get(key, args, key)
 	}
 }
