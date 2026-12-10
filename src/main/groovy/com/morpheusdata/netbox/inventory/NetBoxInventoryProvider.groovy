@@ -66,6 +66,10 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 
 	@Override
 	ServiceResponse verifyAccountIntegration(AccountIntegration integration, Map opts) {
+		if(!isMasterAccount(integration)) {
+			String msg = localized(InventoryErrors.MASTER_ONLY)
+			return ServiceResponse.error(msg, [account: msg])
+		}
 		try {
 			source.verify(integration)
 			return ServiceResponse.success(integration)
@@ -77,6 +81,12 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 
 	@Override
 	void refresh(AccountIntegration integration) {
+		if(!isMasterAccount(integration)) {
+			String msg = localized(InventoryErrors.MASTER_ONLY)
+			log.error("${msg} (${integration.name})")
+			morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error, msg).blockingAwait()
+			return
+		}
 		InventorySnapshot snapshot
 		try {
 			snapshot = source.fetch(integration)
@@ -92,6 +102,11 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 			return
 		}
 		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null).blockingAwait()
+	}
+
+	// tenant matching and server links read across tenants, so only the master tenant may own this integration
+	protected static boolean isMasterAccount(AccountIntegration integration) {
+		return integration.account?.masterAccount == true
 	}
 
 	protected void fail(AccountIntegration integration, String key, Exception e) {

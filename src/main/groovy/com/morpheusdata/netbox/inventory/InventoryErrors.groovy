@@ -13,6 +13,9 @@ class InventoryErrors {
 	static final String WRITE = 'netbox.inventory.error.write'
 	static final String HTTP = 'netbox.inventory.error.http'
 	static final String BULK = 'netbox.inventory.error.bulk'
+	static final String MASTER_ONLY = 'netbox.inventory.error.masterOnly'
+	static final String EMPTY = 'netbox.inventory.error.empty'
+	static final String ACCOUNT_LOOKUP = 'netbox.inventory.error.accountLookup'
 
 	// some exceptions (ConnectException) carry no message
 	static String describe(Throwable e, MorpheusLocalizationService localization = null) {

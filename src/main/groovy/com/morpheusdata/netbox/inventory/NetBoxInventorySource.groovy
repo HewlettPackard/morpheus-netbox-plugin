@@ -15,7 +15,10 @@ class NetBoxInventorySource implements InventorySource {
 	static final Duration HTTP_TIMEOUT = Duration.ofSeconds(15)
 	static final int PAGE_SIZE = 1000
 	static final String GPU_NODE_ROLE = 'gpu-node'
-	static final String GPU_UNKNOWN = 'unknown'
+	// machine tokens stored in cluster value; readers format with the netbox.inventory.gpu.* keys
+	static final String GPU_COMPLETE = 'complete'
+	static final String GPU_PARTIAL = 'partial'
+	static final String GPU_NONE = 'none'
 
 	@Override
 	void verify(AccountIntegration integration) {
@@ -39,6 +42,7 @@ class NetBoxInventorySource implements InventorySource {
 		InventorySnapshot rtn = new InventorySnapshot()
 		Map<Long, Map> deviceTypes = (data.deviceTypes ?: []).collectEntries { [(it.id as Long): it] }
 		Map<Long, List<Integer>> gpuCountsByCluster = [:]
+		Map<Long, Set<String>> missingTypesByCluster = [:]
 		for(Map t in data.tenants ?: []) {
 			rtn.records << new InventoryRecord(kind: 'tenant', externalId: t.id.toString(), name: t.name, keyValue: t.slug,
 				value: t.custom_fields?.TENANT_UUID, accountMatchKeys: [t.slug, t.name].findAll().collect { it.toString() })
@@ -51,6 +55,9 @@ class NetBoxInventorySource implements InventorySource {
 			Integer gpuCount = gpuCountOf(dt)
 			if(d.cluster?.id != null) {
 				gpuCountsByCluster.computeIfAbsent(d.cluster.id as Long) { [] } << gpuCount
+				if(gpuCount == null) {
+					missingTypesByCluster.computeIfAbsent(d.cluster.id as Long) { new TreeSet<String>() } << (dt?.slug ?: d.device_type?.id?.toString() ?: InventoryWriter.NONE).toString()
+				}
 			}
 			rtn.records << new InventoryRecord(kind: 'node', externalId: d.id.toString(), name: d.name, typeValue: d.role?.slug,
 				keyValue: d.tenant?.slug, xRef: d.cluster?.name, flagValue: d.custom_fields?.PROVISIONED == true,
@@ -61,8 +68,9 @@ class NetBoxInventorySource implements InventorySource {
 			List<Integer> counts = gpuCountsByCluster[c.id as Long] ?: []
 			Integer known = counts.findAll { it != null }.sum(0) as Integer
 			rtn.records << new InventoryRecord(kind: 'cluster', externalId: c.id.toString(), name: c.name, typeValue: c.type?.slug,
-				keyValue: c.tenant?.slug, value: gpuSummary(counts), numberValue: counts.any { it != null } ? known as Double : null,
-				rawData: [nodes: counts.size(), nodesWithoutGpuCount: counts.count { it == null }])
+				keyValue: c.tenant?.slug, value: gpuState(counts), numberValue: counts.any { it != null } ? known as Double : null,
+				rawData: [nodes: counts.size(), nodesWithoutGpuCount: counts.count { it == null },
+					missingGpuCountDeviceTypes: (missingTypesByCluster[c.id as Long] ?: []) as List])
 		}
 		for(Map s in data.sites ?: []) {
 			rtn.sites << new InventorySite(externalId: s.id.toString(), name: s.name, location: s.slug)
@@ -75,22 +83,13 @@ class NetBoxInventorySource implements InventorySource {
 		return raw != null ? raw as Integer : null
 	}
 
-	/**
-	 * Sum when every node has a count, "N+ (x of y nodes has no GPU count)" when some do not,
-	 * "unknown" when none do.
-	 */
-	static String gpuSummary(List<Integer> counts) {
+	// complete: every node has a count; partial: some do; none: no node has one (or no nodes)
+	static String gpuState(List<Integer> counts) {
 		List<Integer> known = (counts ?: []).findAll { it != null }
 		if(!known) {
-			return GPU_UNKNOWN
+			return GPU_NONE
 		}
-		Integer total = known.sum() as Integer
-		Integer missing = counts.size() - known.size()
-		if(missing == 0) {
-			return total.toString()
-		}
-		String verb = missing == 1 ? 'has' : 'have'
-		return "${total}+ (${missing} of ${counts.size()} nodes ${verb} no GPU count)".toString()
+		return known.size() == counts.size() ? GPU_COMPLETE : GPU_PARTIAL
 	}
 
 	protected List<Map> netboxList(AccountIntegration integration, String path) {

@@ -22,6 +22,7 @@ class InventoryWriter {
 	// ReferenceData type, keyValue and value are not nullable and blank binds to null
 	static final String NONE = '_none'
 	static final String DEFAULT_TYPE = 'string'
+	static final long USER_PAGE_SIZE = 500
 
 	MorpheusContext morpheus
 	Map<String, Long> serverIdsByName = [:]
@@ -31,17 +32,31 @@ class InventoryWriter {
 	}
 
 	void write(Account account, InventorySnapshot snapshot) {
-		Map<String, Account> accountsByKey = loadAccountsByNameOrSubdomain()
-		serverIdsByName = loadServerIdsByName(snapshot.records*.serverName.findAll() as List<String>)
+		Map<String, List<ReferenceData>> existingByKind = [:]
 		for(String kind in KINDS) {
-			syncCategory(account.id, kind, snapshot.byKind(kind), accountsByKey)
+			existingByKind[kind] = morpheus.services.referenceData.list(new DataQuery().withFilter('account.id', account.id).withFilter('category', CATEGORY_PREFIX + kind))
+			guardEmpty(CATEGORY_PREFIX + kind, snapshot.byKind(kind), existingByKind[kind])
 		}
-		syncSites(account, snapshot.sites)
+		List<ComputeSite> existingSites = morpheus.services.computeSite.list(new DataQuery().withFilter('account.id', account.id))
+			.findAll { it.code?.startsWith(SITE_CODE_PREFIX) }
+		guardEmpty(SITE_CODE_PREFIX, snapshot.sites, existingSites)
+		Map<String, Account> accountsByKey = loadAccountsByNameOrSubdomain()
+		serverIdsByName = loadServerIdsByName(account.id, snapshot.records*.serverName.findAll() as List<String>)
+		for(String kind in KINDS) {
+			syncCategory(account.id, kind, snapshot.byKind(kind), existingByKind[kind], accountsByKey)
+		}
+		syncSites(account, snapshot.sites, existingSites)
 	}
 
-	protected void syncCategory(Long accountId, String kind, List<InventoryRecord> items, Map<String, Account> accountsByKey) {
+	// an empty answer next to existing rows is more likely a NetBox fault than a real wipe; keep the rows
+	protected static void guardEmpty(String category, List items, List existing) {
+		if(!items && existing) {
+			throw new InventoryException(InventoryErrors.EMPTY, [category, existing.size().toString()])
+		}
+	}
+
+	protected void syncCategory(Long accountId, String kind, List<InventoryRecord> items, List<ReferenceData> existing, Map<String, Account> accountsByKey) {
 		String category = CATEGORY_PREFIX + kind
-		List<ReferenceData> existing = morpheus.services.referenceData.list(new DataQuery().withFilter('account.id', accountId).withFilter('category', category))
 		Map<String, ReferenceData> byExternalId = existing.collectEntries { [(it.externalId): it] }
 		List<ReferenceData> adds = []
 		List<ReferenceData> updates = []
@@ -103,9 +118,7 @@ class InventoryWriter {
 		normalize(row)
 	}
 
-	protected void syncSites(Account account, List<InventorySite> sites) {
-		List<ComputeSite> existing = morpheus.services.computeSite.list(new DataQuery().withFilter('account.id', account.id))
-			.findAll { it.code?.startsWith(SITE_CODE_PREFIX) }
+	protected void syncSites(Account account, List<InventorySite> sites, List<ComputeSite> existing) {
 		Map<String, ComputeSite> byCode = existing.collectEntries { [(it.code): it] }
 		for(InventorySite s in sites) {
 			String code = SITE_CODE_PREFIX + s.externalId
@@ -127,18 +140,28 @@ class InventoryWriter {
 		}
 	}
 
-	// plugin-api 1.7 has no account data service; derive accounts from users (MORPH-22204)
+	// plugin-api 1.7 has no account data service; derive accounts from users, paged (MORPH-22204).
+	// A lookup failure propagates so refresh fails and existing tenant links stay.
 	protected Map<String, Account> loadAccountsByNameOrSubdomain() {
 		Map<String, Account> rtn = [:]
-		try {
-			def users = morpheus.services.admin.user.list(new DataQuery())
+		long offset = 0
+		while(true) {
+			DataQuery query = new DataQuery()
+			query.max = USER_PAGE_SIZE
+			query.offset = offset
+			List users
+			try {
+				users = morpheus.services.admin.user.list(query) ?: []
+			} catch(Exception e) {
+				throw new InventoryException(InventoryErrors.ACCOUNT_LOOKUP, [InventoryErrors.describe(e)])
+			}
 			for(def u in users) {
 				Account a = u.account
 				if(a?.name) rtn[a.name.toLowerCase()] = a
 				if(a?.subdomain) rtn[a.subdomain.toLowerCase()] = a
 			}
-		} catch(Exception e) {
-			log.warn("NetBox inventory account lookup failed: ${InventoryErrors.describe(e)}")
+			if(users.size() < USER_PAGE_SIZE) break
+			offset += USER_PAGE_SIZE
 		}
 		return rtn
 	}
@@ -148,10 +171,10 @@ class InventoryWriter {
 	}
 
 	// one query per refresh; a name shared by several servers is ambiguous and stays unlinked
-	protected Map<String, Long> loadServerIdsByName(List<String> names) {
+	protected Map<String, Long> loadServerIdsByName(Long accountId, List<String> names) {
 		if(!names) return [:]
 		Map<String, List<Long>> idsByName = [:]
-		for(def server in morpheus.services.computeServer.list(new DataQuery().withFilter('name', 'in', names.unique()))) {
+		for(def server in morpheus.services.computeServer.list(new DataQuery().withFilter('account.id', accountId).withFilter('name', 'in', names.unique()))) {
 			idsByName.computeIfAbsent(server.name) { [] } << server.id
 		}
 		return idsByName.findAll { it.value.size() == 1 }.collectEntries { [(it.key): it.value[0]] } as Map<String, Long>

@@ -37,7 +37,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 	MorpheusLocalizationService localization = Stub() {
 		get(_, _, _) >> { String key, List args, String fallback -> BUNDLE[key] ? new MessageFormat(BUNDLE[key] as String).format(args as Object[]) : fallback }
 	}
-	AccountIntegration integration = new AccountIntegration(name: 'nb', account: new Account(id: 1L))
+	AccountIntegration integration = new AccountIntegration(name: 'nb', account: new Account(id: 1L, masterAccount: true))
 
 	void setup() {
 		morpheus.getAsync() >> async
@@ -184,7 +184,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		provider().refresh(integration)
 
 		then:
-		1 * computeServer.list({ it.filters.any { f -> f.name == 'name' && f.operator == 'in' && f.value == ['n1', 'dup'] } }) >> [
+		1 * computeServer.list({ it.filters.any { f -> f.name == 'account.id' && f.value == 1L } && it.filters.any { f -> f.name == 'name' && f.operator == 'in' && f.value == ['n1', 'dup'] } }) >> [
 			new com.morpheusdata.model.ComputeServer(id: 161L, name: 'n1'),
 			new com.morpheusdata.model.ComputeServer(id: 7L, name: 'dup'),
 			new com.morpheusdata.model.ComputeServer(id: 8L, name: 'dup')
@@ -212,6 +212,108 @@ class NetBoxInventoryProviderSpec extends Specification {
 		1 * computeSite.create(_) >> null
 		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
 			'NetBox inventory write failed: Saving aif.netbox.site. rows (create) failed: aif.netbox.site.3') >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
+
+	void "a non master tenant cannot verify or refresh and nothing is read or written"() {
+		given:
+		AccountIntegration sub = new AccountIntegration(name: 'nb', account: new Account(id: 2L, masterAccount: false))
+		NetBoxInventoryProvider provider = provider()
+
+		when:
+		def resp = provider.verifyAccountIntegration(sub, [:])
+		provider.refresh(sub)
+
+		then:
+		!resp.success
+		resp.msg == 'NetBox inventory integrations can only be created in the master tenant'
+		0 * source._
+		0 * referenceData._
+		0 * userService._
+		0 * computeServer._
+		1 * integrationService.updateAccountIntegrationStatus(sub, AccountIntegration.Status.error,
+			'NetBox inventory integrations can only be created in the master tenant') >> Completable.complete()
+	}
+
+	void "tenant lookup is paged with a bounded max"() {
+		given:
+		source.fetch(integration) >> new InventorySnapshot(records: [new InventoryRecord(kind: 'tenant', externalId: '1', name: 'Acme', accountMatchKeys: ['acme'])])
+		referenceData.list(_) >> []
+		List<com.morpheusdata.core.data.DataQuery> queries = []
+		List<ReferenceData> created
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		2 * userService.list(_) >> { args ->
+			queries << args[0]
+			queries.size() == 1 ? (1..InventoryWriter.USER_PAGE_SIZE).collect { new com.morpheusdata.model.User(account: new Account(id: 99L, name: 'other')) } :
+				[new com.morpheusdata.model.User(account: new Account(id: 5L, name: 'Acme'))]
+		}
+		queries*.max == [InventoryWriter.USER_PAGE_SIZE, InventoryWriter.USER_PAGE_SIZE]
+		queries*.offset == [0L, InventoryWriter.USER_PAGE_SIZE]
+		1 * referenceData.bulkCreate(_) >> { List args ->
+			created = args[0]
+			new BulkCreateResult<ReferenceData>(null, null, created, [])
+		}
+		created[0].refType == 'Account'
+		created[0].refId == '5'
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+	}
+
+	void "an empty NetBox answer next to existing rows keeps the rows and reports an error"() {
+		given:
+		ReferenceData rack = new ReferenceData(externalId: '4', name: 'X1001', type: 'string', keyValue: '_none', value: '_none', category: 'aif.netbox.rack')
+		source.fetch(integration) >> new InventorySnapshot(records: [new InventoryRecord(kind: 'tenant', externalId: '1', name: 't')])
+		referenceData.list(_) >> { args -> args[0].filters.any { it.value == 'aif.netbox.rack' } ? [rack] : [] }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		0 * referenceData.bulkRemove(_)
+		0 * referenceData.bulkCreate(_)
+		0 * referenceData.bulkSave(_)
+		0 * computeSite.remove(_)
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			'NetBox inventory write failed: NetBox returned no aif.netbox.rack while 1 exist in Morpheus; kept existing data') >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
+
+	void "an empty site list next to existing sites keeps them"() {
+		given:
+		source.fetch(integration) >> new InventorySnapshot()
+		referenceData.list(_) >> []
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		computeSite.list(_) >> [new com.morpheusdata.model.ComputeSite(code: 'aif.netbox.site.3', name: 'Lab')]
+		0 * computeSite.remove(_)
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			{ it.contains('NetBox returned no aif.netbox.site.') }) >> Completable.complete()
+	}
+
+	void "a failed tenant lookup keeps existing account links and reports an error"() {
+		given:
+		ReferenceData tenant = new ReferenceData(externalId: '1', name: 'Acme', type: 'string', keyValue: 'acme', value: '_none',
+			category: 'aif.netbox.tenant', refType: 'Account', refId: '5')
+		source.fetch(integration) >> new InventorySnapshot(records: [new InventoryRecord(kind: 'tenant', externalId: '1', name: 'Acme', keyValue: 'acme', accountMatchKeys: ['acme'])])
+		referenceData.list(_) >> { args -> args[0].filters.any { it.value == 'aif.netbox.tenant' } ? [tenant] : [] }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		userService.list(_) >> { throw new RuntimeException('db down') }
+		0 * referenceData.bulkSave(_)
+		0 * referenceData.bulkRemove(_)
+		tenant.refType == 'Account'
+		tenant.refId == '5'
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
+			'NetBox inventory write failed: Tenant lookup failed: db down') >> Completable.complete()
 		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
 	}
 }

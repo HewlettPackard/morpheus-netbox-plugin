@@ -6,18 +6,34 @@ import spock.lang.Unroll
 class NetBoxInventorySourceSpec extends Specification {
 
 	@Unroll
-	void "gpuSummary of #counts is #expected"() {
+	void "gpuState of #counts is #expected"() {
 		expect:
-		NetBoxInventorySource.gpuSummary(counts) == expected
+		NetBoxInventorySource.gpuState(counts) == expected
 
 		where:
 		counts          | expected
-		[8, 8, 4]       | '20'
-		[8, 8, null]    | '16+ (1 of 3 nodes has no GPU count)'
-		[8, null, null] | '8+ (2 of 3 nodes have no GPU count)'
-		[null, null]    | 'unknown'
-		[]              | 'unknown'
-		null            | 'unknown'
+		[8, 8, 4]       | 'complete'
+		[8, 8, null]    | 'partial'
+		[8, null, null] | 'partial'
+		[null, null]    | 'none'
+		[]              | 'none'
+		null            | 'none'
+	}
+
+	@Unroll
+	void "the bundle formats #key for readers as #expected"() {
+		given:
+		Properties bundle = new Properties().tap { load(NetBoxInventorySourceSpec.getResourceAsStream('/i18n/messages.properties')) }
+
+		expect:
+		new java.text.MessageFormat(bundle[key] as String).format(args as Object[]) == expected
+
+		where:
+		key                               | args      | expected
+		'netbox.inventory.gpu.complete'   | [20]      | '20 GPUs'
+		'netbox.inventory.gpu.partial'    | [16, 1, 3] | '16+ GPUs (1 of 3 nodes has no GPU count)'
+		'netbox.inventory.gpu.partial'    | [8, 2, 3] | '8+ GPUs (2 of 3 nodes have no GPU count)'
+		'netbox.inventory.gpu.none'       | []        | 'unknown'
 	}
 
 	void "map builds records for every kind with GPU counts from the device type"() {
@@ -58,11 +74,13 @@ class NetBoxInventorySourceSpec extends Specification {
 		n1.rawData.deviceType == 'xd670'
 		!snap.byKind('node').find { it.externalId == '22' }.flagValue
 		n3.numberValue == null
-		cluster.value == '16+ (1 of 3 nodes has no GPU count)'
+		cluster.value == 'partial'
 		cluster.numberValue == 16d
+		cluster.rawData == [nodes: 3, nodesWithoutGpuCount: 1, missingGpuCountDeviceTypes: ['dl380a']]
 		cluster.typeValue == 'rke2'
 		cluster.keyValue == 'acme-research'
-		empty.value == 'unknown'
+		empty.value == 'none'
+		empty.rawData == [nodes: 0, nodesWithoutGpuCount: 0, missingGpuCountDeviceTypes: []]
 		empty.numberValue == null
 		snap.sites*.externalId == ['3']
 		snap.sites[0].location == 'aif-lab-site'
