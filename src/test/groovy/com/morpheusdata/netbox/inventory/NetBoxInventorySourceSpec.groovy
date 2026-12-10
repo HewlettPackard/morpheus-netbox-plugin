@@ -76,14 +76,81 @@ class NetBoxInventorySourceSpec extends Specification {
 		n3.numberValue == null
 		cluster.value == 'partial'
 		cluster.numberValue == 16d
-		cluster.rawData == [nodes: 3, nodesWithoutGpuCount: 1, missingGpuCountDeviceTypes: ['dl380a']]
+		cluster.rawData == [nodes: 3, nodesWithoutGpuCount: 1, missingGpuCountDeviceTypes: ['dl380a'], gpuCountSource: [deviceType: 2, none: 1]]
 		cluster.typeValue == 'rke2'
 		cluster.keyValue == 'acme-research'
 		empty.value == 'none'
-		empty.rawData == [nodes: 0, nodesWithoutGpuCount: 0, missingGpuCountDeviceTypes: []]
+		empty.rawData == [nodes: 0, nodesWithoutGpuCount: 0, missingGpuCountDeviceTypes: [], gpuCountSource: [:]]
 		empty.numberValue == null
 		snap.sites*.externalId == ['3']
 		snap.sites[0].location == 'aif-lab-site'
+	}
+
+	// Composer importer shape: H200 type (DEVICE_KIND GPU, subdevice_role child), children <node>-GPU<N> installed in bays "Slot <N>"
+	static Map composerData() {
+		Map h200 = [id: 30, model: 'H200', slug: 'h200', subdevice_role: [value: 'child'], custom_fields: [DEVICE_KIND: 'GPU']]
+		Map xd670 = [id: 10, model: 'XD670', slug: 'xd670', subdevice_role: [value: 'parent'], custom_fields: [DEVICE_KIND: 'SERVER']]
+		Map xd670c = [id: 12, model: 'XD670-C', slug: 'xd670-c', custom_fields: [DEVICE_KIND: 'SERVER', GPU_COUNT: 8]]
+		Map dl = [id: 11, model: 'DL380a', slug: 'dl380a', custom_fields: [DEVICE_KIND: 'SERVER']]
+		List<Map> children = []
+		List<Map> bays = []
+		long cid = 100
+		for(Map parent in [[id: 21, name: 'node01'], [id: 22, name: 'node02']]) {
+			for(int slot in 1..8) {
+				Map child = [id: cid++, name: "${parent.name}-GPU${slot}".toString(), device_type: [id: 30, model: 'H200', slug: 'h200'], role: [slug: 'gpu'],
+					parent_device: [id: parent.id, name: parent.name], custom_fields: [:]]
+				children << child
+				bays << [id: cid + 1000, name: "Slot ${slot}".toString(), device: [id: parent.id, name: parent.name], installed_device: [id: child.id, name: child.name]]
+			}
+		}
+		bays << [id: 5000, name: 'Slot 9', device: [id: 21, name: 'node01'], installed_device: null]
+		return [
+			deviceTypes: [h200, xd670, xd670c, dl],
+			nodes: [
+				[id: 21, name: 'node01', device_type: [id: 10], role: [slug: 'gpu-node'], cluster: [id: 7, name: 'acme-k8s'], custom_fields: [GPU_MODEL: 'stale']],
+				[id: 22, name: 'node02', device_type: [id: 10], role: [slug: 'gpu-node'], cluster: [id: 7, name: 'acme-k8s'], custom_fields: [:]],
+				[id: 23, name: 'node03', device_type: [id: 12], role: [slug: 'gpu-node'], cluster: [id: 8, name: 'typed'], custom_fields: [GPU_MODEL: 'H100']],
+				[id: 24, name: 'node04', device_type: [id: 11], role: [slug: 'gpu-node'], cluster: [id: 7, name: 'acme-k8s'], custom_fields: [:]],
+				children[0]
+			],
+			gpuDevices: children,
+			deviceBays: bays,
+			clusters: [[id: 7, name: 'acme-k8s'], [id: 8, name: 'typed']]
+		]
+	}
+
+	void "GPU count comes from installed GPU children, then the device type GPU_COUNT, else unknown"() {
+		when:
+		InventorySnapshot snap = NetBoxInventorySource.map(composerData())
+		Map<String, InventoryRecord> nodes = snap.byKind('node').collectEntries { [(it.name): it] }
+		InventoryRecord mixed = snap.byKind('cluster').find { it.externalId == '7' }
+		InventoryRecord typed = snap.byKind('cluster').find { it.externalId == '8' }
+
+		then:
+		nodes.keySet() == ['node01', 'node02', 'node03', 'node04'] as Set
+		nodes.node01.numberValue == 8d
+		nodes.node01.rawData.gpuCountSource == 'children'
+		nodes.node01.rawData.gpuModel == 'H200'
+		nodes.node02.numberValue == 8d
+		nodes.node03.numberValue == 8d
+		nodes.node03.rawData.gpuCountSource == 'deviceType'
+		nodes.node03.rawData.gpuModel == 'H100'
+		nodes.node04.numberValue == null
+		nodes.node04.rawData.gpuCountSource == 'none'
+		mixed.value == 'partial'
+		mixed.numberValue == 16d
+		mixed.rawData == [nodes: 3, nodesWithoutGpuCount: 1, missingGpuCountDeviceTypes: ['dl380a'], gpuCountSource: [children: 2, none: 1]]
+		typed.value == 'complete'
+		typed.numberValue == 8d
+	}
+
+	void "GPU child devices are never listed as nodes"() {
+		given:
+		Map data = composerData()
+		data.nodes = data.gpuDevices + [[id: 999, name: 'orphan-GPU1', device_type: [id: 30], role: [slug: 'gpu-node'], custom_fields: [:]]]
+
+		expect:
+		NetBoxInventorySource.map(data).byKind('node').isEmpty()
 	}
 
 	void "next links are made relative to the configured base url, including a path prefix"() {

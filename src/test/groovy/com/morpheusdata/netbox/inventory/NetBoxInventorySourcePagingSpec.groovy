@@ -22,7 +22,9 @@ class NetBoxInventorySourcePagingSpec extends Specification {
 			}
 			URI uri = new URI(path)
 			Map<String, String> q = (uri.rawQuery ?: '').split('&').findAll().collectEntries { it.split('=', 2) as List }
-			List<Map> all = data[uri.rawPath] ?: []
+			List<Map> all = (data[uri.rawPath] ?: []).findAll { Map row ->
+				(!q.role || row.role?.slug == q.role) && (!q.device_type_id || row.device_type?.id?.toString() == q.device_type_id)
+			}
 			int limit = q.limit as Integer
 			int offset = (q.offset ?: '0') as Integer
 			List<Map> page = all.subList(Math.min(offset, all.size()), Math.min(offset + limit, all.size()))
@@ -59,6 +61,36 @@ class NetBoxInventorySourcePagingSpec extends Specification {
 		nb.calls.count { it.startsWith('/api/tenancy/tenants/') } == 2
 		nb.calls.count { it.startsWith('/api/dcim/racks/') } == 1
 		nb.calls.find { it.startsWith('/api/dcim/devices/') && it.contains('offset=2000') }.contains('role=gpu-node')
+	}
+
+	void "GPU children are counted from every page of device bays with one list call per endpoint"() {
+		given:
+		List<Map> nodes = devices(300)
+		List<Map> children = []
+		List<Map> bays = []
+		long id = 10000
+		for(Map n in nodes) {
+			for(int slot in 1..8) {
+				Map child = [id: id++, name: "${n.name}-GPU${slot}".toString(), device_type: [id: 2, model: 'H200'], role: [slug: 'gpu'], parent_device: [id: n.id], custom_fields: [:]]
+				children << child
+				bays << [id: id + 100000, name: "Slot ${slot}".toString(), device: [id: n.id], installed_device: [id: child.id]]
+			}
+		}
+		FakeNetBox nb = new FakeNetBox(data: [
+			'/api/dcim/devices/': nodes + children,
+			'/api/dcim/device-bays/': bays,
+			'/api/dcim/device-types/': [[id: 1, slug: 'xd670', custom_fields: [DEVICE_KIND: 'SERVER']], [id: 2, slug: 'h200', model: 'H200', custom_fields: [DEVICE_KIND: 'GPU']]]
+		])
+
+		when:
+		InventorySnapshot snap = nb.fetch(new AccountIntegration())
+
+		then:
+		snap.byKind('node').size() == 300
+		snap.byKind('node').every { it.numberValue == 8d && it.rawData.gpuCountSource == 'children' }
+		nb.calls.count { it.startsWith('/api/dcim/device-bays/') } == 3
+		nb.calls.count { it.startsWith('/api/dcim/devices/?device_type_id=2') } == 3
+		nb.calls.count { it.startsWith('/api/dcim/devices/?role=') } == 1
 	}
 
 	void "a failure on a later page fails the whole fetch so nothing is written"() {

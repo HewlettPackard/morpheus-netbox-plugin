@@ -19,6 +19,11 @@ class NetBoxInventorySource implements InventorySource {
 	static final String GPU_COMPLETE = 'complete'
 	static final String GPU_PARTIAL = 'partial'
 	static final String GPU_NONE = 'none'
+	// Composer importer: device type custom field DEVICE_KIND; GPU children sit in parent device bays
+	static final String GPU_KIND = 'GPU'
+	static final String SOURCE_CHILDREN = 'children'
+	static final String SOURCE_DEVICE_TYPE = 'deviceType'
+	static final String SOURCE_NONE = 'none'
 
 	@Override
 	void verify(AccountIntegration integration) {
@@ -27,12 +32,16 @@ class NetBoxInventorySource implements InventorySource {
 
 	@Override
 	InventorySnapshot fetch(AccountIntegration integration) {
+		List<Map> deviceTypes = netboxList(integration, '/api/dcim/device-types/')
+		List<String> gpuTypeIds = deviceTypes.findAll { isGpuType(it) }.collect { it.id.toString() }
 		Map<String, List<Map>> data = [
 			tenants: netboxList(integration, '/api/tenancy/tenants/'),
 			sites: netboxList(integration, '/api/dcim/sites/'),
 			racks: netboxList(integration, '/api/dcim/racks/'),
-			deviceTypes: netboxList(integration, '/api/dcim/device-types/'),
+			deviceTypes: deviceTypes,
 			nodes: netboxList(integration, "/api/dcim/devices/?role=${GPU_NODE_ROLE}"),
+			gpuDevices: gpuTypeIds ? netboxList(integration, '/api/dcim/devices/?' + gpuTypeIds.collect { "device_type_id=${it}" }.join('&')) : [],
+			deviceBays: gpuTypeIds ? netboxList(integration, '/api/dcim/device-bays/') : [],
 			clusters: netboxList(integration, '/api/virtualization/clusters/')
 		]
 		return map(data)
@@ -43,6 +52,15 @@ class NetBoxInventorySource implements InventorySource {
 		Map<Long, Map> deviceTypes = (data.deviceTypes ?: []).collectEntries { [(it.id as Long): it] }
 		Map<Long, List<Integer>> gpuCountsByCluster = [:]
 		Map<Long, Set<String>> missingTypesByCluster = [:]
+		Map<Long, Map<String, Integer>> sourcesByCluster = [:]
+		Map<Long, Map> gpuDevices = (data.gpuDevices ?: []).collectEntries { [(it.id as Long): it] }
+		Map<Long, List<Map>> gpuChildrenByParent = [:]
+		for(Map bay in data.deviceBays ?: []) {
+			Map child = gpuDevices[bay.installed_device?.id as Long]
+			if(child && bay.device?.id != null) {
+				gpuChildrenByParent.computeIfAbsent(bay.device.id as Long) { [] } << child
+			}
+		}
 		for(Map t in data.tenants ?: []) {
 			rtn.records << new InventoryRecord(kind: 'tenant', externalId: t.id.toString(), name: t.name, keyValue: t.slug,
 				value: t.custom_fields?.TENANT_UUID, accountMatchKeys: [t.slug, t.name].findAll().collect { it.toString() })
@@ -52,9 +70,18 @@ class NetBoxInventorySource implements InventorySource {
 		}
 		for(Map d in data.nodes ?: []) {
 			Map dt = deviceTypes[d.device_type?.id as Long]
-			Integer gpuCount = gpuCountOf(dt)
+			if(d.parent_device != null || gpuDevices.containsKey(d.id as Long) || isGpuType(dt)) {
+				continue
+			}
+			List<Map> children = gpuChildrenByParent[d.id as Long] ?: []
+			Integer gpuCount = children ? children.size() : gpuCountOf(dt)
+			String gpuSource = children ? SOURCE_CHILDREN : (gpuCount != null ? SOURCE_DEVICE_TYPE : SOURCE_NONE)
+			List<String> childModels = children.collect { (it.device_type?.model ?: deviceTypes[it.device_type?.id as Long]?.model)?.toString() }.findAll().unique().sort()
+			String gpuModel = childModels ? childModels.join(', ') : d.custom_fields?.GPU_MODEL
 			if(d.cluster?.id != null) {
 				gpuCountsByCluster.computeIfAbsent(d.cluster.id as Long) { [] } << gpuCount
+				Map<String, Integer> sources = sourcesByCluster.computeIfAbsent(d.cluster.id as Long) { new TreeMap<String, Integer>() }
+				sources[gpuSource] = (sources[gpuSource] ?: 0) + 1
 				if(gpuCount == null) {
 					missingTypesByCluster.computeIfAbsent(d.cluster.id as Long) { new TreeSet<String>() } << (dt?.slug ?: d.device_type?.id?.toString() ?: InventoryWriter.NONE).toString()
 				}
@@ -62,7 +89,7 @@ class NetBoxInventorySource implements InventorySource {
 			rtn.records << new InventoryRecord(kind: 'node', externalId: d.id.toString(), name: d.name, typeValue: d.role?.slug,
 				keyValue: d.tenant?.slug, xRef: d.cluster?.name, flagValue: d.custom_fields?.PROVISIONED == true,
 				numberValue: gpuCount != null ? gpuCount as Double : null, serverName: d.name,
-				rawData: [site: d.site?.slug, rack: d.rack?.name, deviceType: dt?.slug, gpuModel: d.custom_fields?.GPU_MODEL, status: d.status?.value])
+				rawData: [site: d.site?.slug, rack: d.rack?.name, deviceType: dt?.slug, gpuModel: gpuModel, gpuCountSource: gpuSource, status: d.status?.value])
 		}
 		for(Map c in data.clusters ?: []) {
 			List<Integer> counts = gpuCountsByCluster[c.id as Long] ?: []
@@ -70,12 +97,18 @@ class NetBoxInventorySource implements InventorySource {
 			rtn.records << new InventoryRecord(kind: 'cluster', externalId: c.id.toString(), name: c.name, typeValue: c.type?.slug,
 				keyValue: c.tenant?.slug, value: gpuState(counts), numberValue: counts.any { it != null } ? known as Double : null,
 				rawData: [nodes: counts.size(), nodesWithoutGpuCount: counts.count { it == null },
-					missingGpuCountDeviceTypes: (missingTypesByCluster[c.id as Long] ?: []) as List])
+					missingGpuCountDeviceTypes: (missingTypesByCluster[c.id as Long] ?: []) as List,
+					gpuCountSource: sourcesByCluster[c.id as Long] ?: [:]])
 		}
 		for(Map s in data.sites ?: []) {
 			rtn.sites << new InventorySite(externalId: s.id.toString(), name: s.name, location: s.slug)
 		}
 		return rtn
+	}
+
+	static boolean isGpuType(Map deviceType) {
+		def kind = deviceType?.custom_fields?.DEVICE_KIND
+		return (kind instanceof Map ? kind.value : kind)?.toString() == GPU_KIND
 	}
 
 	static Integer gpuCountOf(Map deviceType) {

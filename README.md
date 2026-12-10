@@ -33,11 +33,13 @@ Morpheus synchronises the following NetBox resources for inventory:
 
 A **NetBox Inventory** integration (master tenant only) syncs tenants, racks, clusters and `gpu-node` devices into ReferenceData (categories `aif.netbox.tenant`, `aif.netbox.rack`, `aif.netbox.cluster`, `aif.netbox.node`; match `aif.netbox.%`) and NetBox sites into ComputeSite rows (code `aif.netbox.site.<id>`).
 
+Node GPU count follows the Composer NetBox importer: the number of GPU child devices installed in the node's device bays (`/api/dcim/device-bays/` `device` and `installed_device`, where the child's device type has custom field `DEVICE_KIND` = `GPU`, such as `<node>-GPU<N>` of type H200). GPU model is the child device type model, else the device custom field `GPU_MODEL`. A node with no GPU children falls back to the device type custom field `GPU_COUNT`, else the count is unknown. Node `rawData.gpuCountSource` is `children`, `deviceType` or `none`; GPU child devices are never synced as nodes.
+
 Cluster GPU data is stored as structured values, never as display text:
 
 - `value`: `complete` (every node has a GPU count), `partial` (some do) or `none` (no node has one, or no nodes)
 - `numberValue`: sum of the known GPU counts (null for `none`)
-- `rawData`: `nodes`, `nodesWithoutGpuCount`, `missingGpuCountDeviceTypes` (device type slugs with no `GPU_COUNT`)
+- `rawData`: `nodes`, `nodesWithoutGpuCount`, `missingGpuCountDeviceTypes` (device type slugs of nodes with no GPU children and no `GPU_COUNT`), `gpuCountSource` (node count per source)
 
 Readers format it with the plugin bundle keys: `netbox.inventory.gpu.complete` with `{0}` total (`20 GPUs`), `netbox.inventory.gpu.partial` with total, nodesWithoutGpuCount, nodes (`16+ GPUs (1 of 3 nodes has no GPU count)`), and `netbox.inventory.gpu.none` (`unknown`).
 
