@@ -79,7 +79,7 @@ jar {
 				'Morpheus-Logo-Dark': 'assets/netbox.svg',
 				'Morpheus-Color': '#ffffff',
 				'Morpheus-Labels': 'plugin,networking,ipam',
-				'Morpheus-Repo': 'https://github.com/gomorpheus/morpheus-netbox-plugin',
+				'Morpheus-Repo': 'https://github.com/HewlettPackard/morpheus-netbox-plugin',
 				'Morpheus-Min-Appliance-Version': minversion
 		)
 	}
