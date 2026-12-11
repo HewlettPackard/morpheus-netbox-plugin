@@ -133,7 +133,7 @@ class NetBoxInventorySource implements InventorySource {
 		while(next) {
 			Map page = netboxGet(integration, next)
 			rtn.addAll(page.results as List<Map>)
-			next = page.next ? relativeNext(integration.serviceUrl, page.next as String) : null
+			next = page.next ? relativeNext(serviceUrl(integration), page.next as String) : null
 		}
 		return rtn
 	}
@@ -149,9 +149,23 @@ class NetBoxInventorySource implements InventorySource {
 		return nextUri.rawQuery ? "${path}?${nextUri.rawQuery}".toString() : path
 	}
 
+	// the UI form saves plugin option types under config cm.plugin (PluginManagerService prefixes them); the API sets the domain fields
+	static String serviceUrl(AccountIntegration integration) {
+		return integration.serviceUrl ?: pluginConfig(integration)?.serviceUrl
+	}
+
+	static String serviceToken(AccountIntegration integration) {
+		return integration.credentialData?.password ?: integration.serviceToken ?: pluginConfig(integration)?.serviceToken
+	}
+
+	protected static Map pluginConfig(AccountIntegration integration) {
+		def cm = integration.getConfigMap()?.cm
+		return cm instanceof Map && cm.plugin instanceof Map ? cm.plugin as Map : null
+	}
+
 	protected Map netboxGet(AccountIntegration integration, String path) {
-		String base = integration.serviceUrl?.replaceAll('/+$', '')
-		String token = integration.credentialData?.password ?: integration.serviceToken
+		String base = serviceUrl(integration)?.replaceAll('/+$', '')
+		String token = serviceToken(integration)
 		HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
 			.timeout(HTTP_TIMEOUT)
 			.header('Authorization', "Token ${token}".toString())
