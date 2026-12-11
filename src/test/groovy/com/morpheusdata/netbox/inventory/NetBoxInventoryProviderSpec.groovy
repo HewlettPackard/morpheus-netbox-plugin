@@ -131,7 +131,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		0 * referenceData.bulkCreate(_)
 		1 * referenceData.bulkSave({ it*.externalId == ['2'] && it[0].name == 'new' }) >> new com.morpheusdata.core.BulkSaveResult<ReferenceData>(null, null, [changed], [])
 		1 * referenceData.bulkRemove({ it*.externalId == ['3'] }) >> new com.morpheusdata.core.BulkRemoveResult<ReferenceData>(null, null, [])
-		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _) >> Completable.complete()
 	}
 
 	void "a page failure mid fetch writes nothing and reports the localized HTTP error"() {
@@ -222,7 +222,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		status('5') == 'tenantUnmatched'
 		rows['6'].refId == null
 		status('6') == 'noTenant'
-		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _) >> Completable.complete()
 	}
 
 	void "a same named server in another tenant is not linked"() {
@@ -246,7 +246,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		}
 		created[0].refId == null
 		new groovy.json.JsonSlurper().parseText(created[0].rawData).linkStatus == 'noServer'
-		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _) >> Completable.complete()
 	}
 
 	void "a failed site create marks the integration in error instead of reporting ok"() {
@@ -308,7 +308,7 @@ class NetBoxInventoryProviderSpec extends Specification {
 		}
 		created[0].refType == 'Account'
 		created[0].refId == '5'
-		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _) >> Completable.complete()
 	}
 
 	void "an empty NetBox answer next to existing rows keeps the rows and reports an error"() {
@@ -364,5 +364,109 @@ class NetBoxInventoryProviderSpec extends Specification {
 		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error,
 			'NetBox inventory write failed: Tenant lookup failed: db down') >> Completable.complete()
 		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
+
+	static InventorySnapshot summarySnapshot(List<Double> gpuCounts) {
+		List<InventoryRecord> records = [
+			new InventoryRecord(kind: 'tenant', externalId: 't1', name: 'a'),
+			new InventoryRecord(kind: 'tenant', externalId: 't2', name: 'b'),
+			new InventoryRecord(kind: 'cluster', externalId: 'c1', name: 'c'),
+			new InventoryRecord(kind: 'rack', externalId: 'r1', name: 'r')
+		]
+		gpuCounts.eachWithIndex { Double n, int i -> records << new InventoryRecord(kind: 'node', externalId: "n${i}".toString(), name: "n${i}".toString(), numberValue: n) }
+		new InventorySnapshot(records: records, sites: [new InventorySite(externalId: 's1', name: 's')])
+	}
+
+	void "a successful refresh sets a localized sync summary as the status message"() {
+		given:
+		source.fetch(integration) >> summarySnapshot(counts)
+		referenceData.list(_) >> []
+		referenceData.bulkCreate(_) >> { List args -> new BulkCreateResult<ReferenceData>(null, null, args[0], []) }
+		computeSite.create(_) >> { args -> args[0] }
+		String actual
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _) >> { args -> actual = args[2]; Completable.complete() }
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error, _)
+		actual == expected
+
+		where:
+		counts          | expected
+		[8d, 8d, 0d]    | 'Synced 2 tenants, 3 GPU nodes (16 GPUs), 1 cluster, 1 rack, 1 site'
+		[8d, 8d, null]  | 'Synced 2 tenants, 3 GPU nodes (16+ GPUs), 1 cluster, 1 rack, 1 site'
+		[null, null]    | 'Synced 2 tenants, 2 GPU nodes (unknown GPUs), 1 cluster, 1 rack, 1 site'
+		[1d]            | 'Synced 2 tenants, 1 GPU node (1 GPU), 1 cluster, 1 rack, 1 site'
+	}
+
+	void "a failed refresh keeps the unchanged error message and sets no summary"() {
+		given:
+		source.fetch(integration) >> { throw new IllegalStateException('boom') }
+
+		when:
+		provider().refresh(integration)
+
+		then:
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error, 'NetBox refresh failed: boom') >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, _)
+	}
+
+	ReferenceData row(String kind, Double n = null) {
+		new ReferenceData(category: 'aif.netbox.' + kind, numberValue: n)
+	}
+
+	void "the detail page shows counts read from stored rows in one bounded read"() {
+		given:
+		List<com.morpheusdata.core.data.DataQuery> queries = []
+		integration.name = 'nb'
+
+		when:
+		String html = provider().renderTemplate(integration).html
+
+		then:
+		1 * referenceData.list(_) >> { args ->
+			queries << args[0]
+			[row('tenant'), row('tenant'), row('cluster'), row('rack'), row('node', 8d), row('node', 8d), row('node')]
+		}
+		1 * computeSite.list(_) >> [new com.morpheusdata.model.ComputeSite(code: 'aif.netbox.site.1'), new com.morpheusdata.model.ComputeSite(code: 'other')]
+		queries[0].max == NetBoxInventoryProvider.TEMPLATE_ROW_LIMIT
+		queries[0].filters.find { it.name == 'account.id' }.value == 1L
+		queries[0].filters.find { it.name == 'category' }.value == ['aif.netbox.tenant', 'aif.netbox.rack', 'aif.netbox.cluster', 'aif.netbox.node']
+		html == '<p>NetBox inventory: nb</p><p>Stored inventory: 2 tenants, 3 GPU nodes (16+ GPUs), 1 cluster, 1 rack, 1 site</p>'
+	}
+
+	void "the detail page shows zero counts when nothing is stored"() {
+		when:
+		String html = provider().renderTemplate(integration).html
+
+		then:
+		1 * referenceData.list(_) >> []
+		html.contains('Stored inventory: 0 tenants, 0 GPU nodes (0 GPUs), 0 clusters, 0 racks, 0 sites')
+	}
+
+	void "after a failed refresh the detail page still shows the last good rows"() {
+		given:
+		source.fetch(integration) >> { throw new IllegalStateException('boom') }
+		referenceData.list(_) >> [row('tenant'), row('node')]
+		integrationService.updateAccountIntegrationStatus(*_) >> Completable.complete()
+		NetBoxInventoryProvider p = provider()
+
+		when:
+		p.refresh(integration)
+		String html = p.renderTemplate(integration).html
+
+		then:
+		html.contains('Stored inventory: 1 tenant, 1 GPU node (unknown GPUs)')
+	}
+
+	void "the detail page escapes values"() {
+		given:
+		integration.name = '<b>"x" & \'y\'</b>'
+		referenceData.list(_) >> []
+
+		expect:
+		provider().renderTemplate(integration).html.startsWith('<p>NetBox inventory: &lt;b&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/b&gt;</p>')
 	}
 }

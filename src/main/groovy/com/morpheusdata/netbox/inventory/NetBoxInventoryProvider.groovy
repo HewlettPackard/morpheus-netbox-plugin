@@ -2,10 +2,12 @@ package com.morpheusdata.netbox.inventory
 
 import com.morpheusdata.core.MorpheusContext
 import com.morpheusdata.core.Plugin
+import com.morpheusdata.core.data.DataQuery
 import com.morpheusdata.core.providers.AbstractGenericIntegrationProvider
 import com.morpheusdata.model.AccountIntegration
 import com.morpheusdata.model.Icon
 import com.morpheusdata.model.OptionType
+import com.morpheusdata.model.ReferenceData
 import com.morpheusdata.response.ServiceResponse
 import com.morpheusdata.views.HTMLResponse
 import groovy.util.logging.Slf4j
@@ -17,6 +19,8 @@ import groovy.util.logging.Slf4j
 class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 
 	static final String PROVIDER_CODE = 'netbox-inventory'
+	// bounds the detail page read; larger inventories show a truncation note
+	static final int TEMPLATE_ROW_LIMIT = 10000
 
 	Plugin plugin
 	MorpheusContext morpheus
@@ -60,8 +64,26 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 
 	@Override
 	HTMLResponse renderTemplate(AccountIntegration integration) {
-		String name = integration.name?.replace('&', '&amp;')?.replace('<', '&lt;')?.replace('>', '&gt;')
-		HTMLResponse.success("<p>${localized(InventoryErrors.TEMPLATE_SUMMARY, [name])}</p>".toString())
+		StringBuilder html = new StringBuilder("<p>${escape(localized(InventoryErrors.TEMPLATE_SUMMARY, [integration.name]))}</p>")
+		Long accountId = integration.account?.id
+		if(accountId) {
+			DataQuery query = new DataQuery().withFilter('account.id', accountId)
+				.withFilter('category', 'in', InventoryWriter.KINDS.collect { InventoryWriter.CATEGORY_PREFIX + it })
+			query.max = TEMPLATE_ROW_LIMIT
+			List<ReferenceData> rows = morpheus.services.referenceData.list(query) ?: []
+			int siteCount = (morpheus.services.computeSite.list(new DataQuery().withFilter('account.id', accountId)) ?: [])
+				.count { it.code?.startsWith(InventoryWriter.SITE_CODE_PREFIX) } as int
+			InventorySummary summary = InventorySummary.build(rows.collect { [it.category?.substring(InventoryWriter.CATEGORY_PREFIX.length()), it.numberValue] }, siteCount)
+			html << "<p>${escape(localized(InventoryErrors.TEMPLATE_COUNTS, summary.parts(this.&localized)))}</p>"
+			if(rows.size() >= TEMPLATE_ROW_LIMIT) {
+				html << "<p>${escape(localized(InventoryErrors.TEMPLATE_TRUNCATED, [TEMPLATE_ROW_LIMIT.toString()]))}</p>"
+			}
+		}
+		HTMLResponse.success(html.toString())
+	}
+
+	protected static String escape(String s) {
+		return s?.replace('&', '&amp;')?.replace('<', '&lt;')?.replace('>', '&gt;')?.replace('"', '&quot;')?.replace("'", '&#39;')
 	}
 
 	@Override
@@ -101,7 +123,8 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 			fail(integration, InventoryErrors.WRITE, e)
 			return
 		}
-		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null).blockingAwait()
+		String summary = localized(InventoryErrors.SUMMARY_SYNCED, InventorySummary.of(snapshot).parts(this.&localized))
+		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, summary).blockingAwait()
 	}
 
 	// tenant matching and server links read across tenants, so only the master tenant may own this integration

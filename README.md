@@ -45,6 +45,8 @@ Cluster GPU data is stored as structured values, never as display text:
 
 Readers format it with the plugin bundle keys: `netbox.inventory.gpu.complete` with `{0}` total (`20 GPUs`), `netbox.inventory.gpu.partial` with total, nodesWithoutGpuCount, nodes (`16+ GPUs (1 of 3 nodes has no GPU count)`), and `netbox.inventory.gpu.none` (`unknown`).
 
+Sync summary: a successful refresh sets the integration status message to the counts just written, for example `Synced 2 tenants, 3 GPU nodes (16+ GPUs), 1 cluster, 1 rack, 1 site` (keys `netbox.inventory.summary.*`, with `.one` and `.other` plural forms). The GPU text is the known total, with `+` when any node has no GPU count, or `unknown GPUs` when no node has one. A failed refresh keeps its error message. The integration detail page shows the same counts read from the stored rows and sites of the integration's account (one read bounded at 10000 rows, with a note when the bound is reached), so after a failure it still shows the last good data. The detail page does not show last sync time or status: plugin-api 1.7 `AccountIntegration` carries neither; the integrations list shows them.
+
 Limitations:
 
 - The integration must belong to the master tenant; verify and refresh fail with an error otherwise, because tenant matching reads across tenants.

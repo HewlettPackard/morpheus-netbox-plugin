@@ -16,6 +16,17 @@ class InventoryErrors {
 	static final String MASTER_ONLY = 'netbox.inventory.error.masterOnly'
 	static final String EMPTY = 'netbox.inventory.error.empty'
 	static final String ACCOUNT_LOOKUP = 'netbox.inventory.error.accountLookup'
+	static final String SUMMARY_SYNCED = 'netbox.inventory.summary.synced'
+	static final String SUMMARY_TENANTS = 'netbox.inventory.summary.tenants'
+	static final String SUMMARY_NODES = 'netbox.inventory.summary.nodes'
+	static final String SUMMARY_GPUS = 'netbox.inventory.summary.gpus'
+	static final String SUMMARY_GPUS_PARTIAL = 'netbox.inventory.summary.gpus.partial'
+	static final String SUMMARY_GPUS_UNKNOWN = 'netbox.inventory.summary.gpus.unknown'
+	static final String SUMMARY_CLUSTERS = 'netbox.inventory.summary.clusters'
+	static final String SUMMARY_RACKS = 'netbox.inventory.summary.racks'
+	static final String SUMMARY_SITES = 'netbox.inventory.summary.sites'
+	static final String TEMPLATE_COUNTS = 'netbox.inventory.template.counts'
+	static final String TEMPLATE_TRUNCATED = 'netbox.inventory.template.truncated'
 
 	// some exceptions (ConnectException) carry no message
 	static String describe(Throwable e, MorpheusLocalizationService localization = null) {
