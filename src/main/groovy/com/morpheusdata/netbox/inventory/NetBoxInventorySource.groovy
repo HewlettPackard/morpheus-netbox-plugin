@@ -61,6 +61,10 @@ class NetBoxInventorySource implements InventorySource {
 				gpuChildrenByParent.computeIfAbsent(bay.device.id as Long) { [] } << child
 			}
 		}
+		String shapeWarning = gpuShapeWarning(data.deviceTypes, data.deviceBays, data.gpuDevices, gpuChildrenByParent)
+		if(shapeWarning) {
+			log.warn(shapeWarning)
+		}
 		for(Map t in data.tenants ?: []) {
 			rtn.records << new InventoryRecord(kind: 'tenant', externalId: t.id.toString(), name: t.name, keyValue: t.slug,
 				value: t.custom_fields?.TENANT_UUID, accountMatchKeys: [t.slug, t.name].findAll().collect { it.toString() })
@@ -70,7 +74,7 @@ class NetBoxInventorySource implements InventorySource {
 		}
 		for(Map d in data.nodes ?: []) {
 			Map dt = deviceTypes[d.device_type?.id as Long]
-			if(d.parent_device != null || gpuDevices.containsKey(d.id as Long) || isGpuType(dt)) {
+			if(gpuDevices.containsKey(d.id as Long) || isGpuType(dt)) {
 				continue
 			}
 			List<Map> children = gpuChildrenByParent[d.id as Long] ?: []
@@ -109,7 +113,15 @@ class NetBoxInventorySource implements InventorySource {
 
 	static boolean isGpuType(Map deviceType) {
 		def kind = deviceType?.custom_fields?.DEVICE_KIND
-		return (kind instanceof Map ? kind.value : kind)?.toString() == GPU_KIND
+		return (kind instanceof Map ? kind.value : kind)?.toString()?.trim()?.equalsIgnoreCase(GPU_KIND)
+	}
+
+	// GPU kind types exist but no bay maps a GPU child to a parent: NetBox shape drifted from the Composer importer
+	static String gpuShapeWarning(List<Map> deviceTypes, List<Map> deviceBays, List<Map> gpuDevices, Map<Long, List<Map>> gpuChildrenByParent) {
+		if(!(deviceTypes ?: []).any { isGpuType(it) } || gpuChildrenByParent) {
+			return null
+		}
+		return "NetBox has GPU device types but no device bay maps a GPU device to a parent (${(deviceBays ?: []).size()} bays, ${(gpuDevices ?: []).size()} GPU devices); GPU counts fall back to device type GPU_COUNT".toString()
 	}
 
 	static Integer gpuCountOf(Map deviceType) {
@@ -164,8 +176,14 @@ class NetBoxInventorySource implements InventorySource {
 	}
 
 	protected Map netboxGet(AccountIntegration integration, String path) {
-		String base = serviceUrl(integration)?.replaceAll('/+$', '')
-		String token = serviceToken(integration)
+		String base = serviceUrl(integration)?.trim()?.replaceAll('/+$', '')
+		String token = serviceToken(integration)?.trim()
+		if(!base) {
+			throw new InventoryException(InventoryErrors.MISSING_URL, [])
+		}
+		if(!token) {
+			throw new InventoryException(InventoryErrors.MISSING_TOKEN, [])
+		}
 		HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
 			.timeout(HTTP_TIMEOUT)
 			.header('Authorization', "Token ${token}".toString())

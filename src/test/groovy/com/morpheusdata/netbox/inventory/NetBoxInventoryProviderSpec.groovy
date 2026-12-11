@@ -17,6 +17,8 @@ import com.morpheusdata.model.AccountIntegration
 import com.morpheusdata.model.ReferenceData
 import io.reactivex.rxjava3.core.Completable
 import spock.lang.Specification
+import spock.lang.Unroll
+import com.morpheusdata.response.ServiceResponse
 
 import java.text.MessageFormat
 
@@ -468,5 +470,107 @@ class NetBoxInventoryProviderSpec extends Specification {
 
 		expect:
 		provider().renderTemplate(integration).html.startsWith('<p>NetBox inventory: &lt;b&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/b&gt;</p>')
+	}
+
+	@Unroll
+	void "verify with a missing #missing shows the localized error and makes no call"() {
+		given:
+		AccountIntegration bare = new AccountIntegration(name: 'nb', account: integration.account, serviceUrl: url, serviceToken: token)
+
+		when:
+		ServiceResponse rtn = new NetBoxInventoryProvider(Mock(Plugin), morpheus).verifyAccountIntegration(bare, [:])
+
+		then:
+		!rtn.success
+		rtn.msg == expected
+
+		where:
+		missing | url                  | token | expected
+		'url'   | null                 | 't'   | 'NetBox connection failed: NetBox URL is not set'
+		'token' | 'http://127.0.0.1:1' | null  | 'NetBox connection failed: NetBox API token is not set'
+	}
+
+	@Unroll
+	void "the detail page shows the name and counts unavailable, never zeros, when #failure"() {
+		given:
+		referenceData.list(_) >> rowsResult
+
+		when:
+		String html = provider().renderTemplate(integration).html
+
+		then:
+		(0..1) * computeSite.list(_) >> sitesResult
+		html == '<p>NetBox inventory: nb</p><p>Stored inventory counts unavailable</p>'
+
+		where:
+		failure                | rowsResult                                   | sitesResult
+		'the row read throws'  | { throw new IllegalStateException('db') }    | []
+		'the site read throws' | []                                           | { throw new IllegalStateException('db') }
+		'the row read is null' | null                                         | []
+		'the site read is null'| []                                           | null
+	}
+
+	void "the site read on the detail page is bounded"() {
+		given:
+		List<com.morpheusdata.core.data.DataQuery> queries = []
+		referenceData.list(_) >> []
+
+		when:
+		provider().renderTemplate(integration)
+
+		then:
+		1 * computeSite.list(_) >> { args -> queries << args[0]; [] }
+		queries[0].max == NetBoxInventoryProvider.TEMPLATE_ROW_LIMIT
+	}
+
+	void "the detail page marks GPU totals that came from the device type as an estimate"() {
+		given:
+		referenceData.list(_) >> [new ReferenceData(category: 'aif.netbox.node', numberValue: 8d, rawData: '{"gpuCountSource":"deviceType"}'),
+			new ReferenceData(category: 'aif.netbox.node', numberValue: 8d, rawData: '{"gpuCountSource":"children"}')]
+
+		expect:
+		provider().renderTemplate(integration).html.contains('2 GPU nodes (16 GPUs (device type estimate))')
+	}
+
+	@Unroll
+	void "the sync summary shows #expected for node count sources #sources"() {
+		given:
+		List<InventoryRecord> records = sources.withIndex().collect { src, i ->
+			new InventoryRecord(kind: 'node', externalId: "n${i}".toString(), numberValue: src == 'none' ? null : 8d, rawData: [gpuCountSource: src])
+		}
+
+		expect:
+		InventorySummary.of(new InventorySnapshot(records: records)).gpuText(provider().&localized) == expected
+
+		where:
+		sources                      | expected
+		['children', 'children']     | '16 GPUs'
+		['children', 'deviceType']   | '16 GPUs (device type estimate)'
+		['children', 'none']         | '8+ GPUs'
+		['deviceType', 'none']       | '8+ GPUs (device type estimate)'
+	}
+
+	void "a failing summary still reports ok with no message"() {
+		given:
+		source.fetch(integration) >> summarySnapshot([8d])
+		referenceData.list(_) >> []
+		referenceData.bulkCreate(_) >> { List args -> new BulkCreateResult<ReferenceData>(null, null, args[0], []) }
+		computeSite.create(_) >> { args -> args[0] }
+		NetBoxInventoryProvider p = new NetBoxInventoryProvider(Mock(Plugin), morpheus, source) {
+			@Override
+			protected String syncSummary(InventorySnapshot snapshot) { throw new IllegalStateException('summary') }
+		}
+
+		when:
+		p.refresh(integration)
+
+		then:
+		1 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, null) >> Completable.complete()
+		0 * integrationService.updateAccountIntegrationStatus(integration, AccountIntegration.Status.error, _)
+	}
+
+	void "an unknown category is ignored by the summary"() {
+		expect:
+		InventorySummary.build([['tenant', null], ['mystery', 3d]], 0).tenants == 1
 	}
 }

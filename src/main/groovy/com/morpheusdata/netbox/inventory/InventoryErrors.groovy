@@ -12,6 +12,8 @@ class InventoryErrors {
 	static final String REFRESH = 'netbox.inventory.error.refresh'
 	static final String WRITE = 'netbox.inventory.error.write'
 	static final String HTTP = 'netbox.inventory.error.http'
+	static final String MISSING_URL = 'netbox.inventory.error.missingUrl'
+	static final String MISSING_TOKEN = 'netbox.inventory.error.missingToken'
 	static final String BULK = 'netbox.inventory.error.bulk'
 	static final String MASTER_ONLY = 'netbox.inventory.error.masterOnly'
 	static final String EMPTY = 'netbox.inventory.error.empty'
@@ -27,6 +29,8 @@ class InventoryErrors {
 	static final String SUMMARY_SITES = 'netbox.inventory.summary.sites'
 	static final String TEMPLATE_COUNTS = 'netbox.inventory.template.counts'
 	static final String TEMPLATE_TRUNCATED = 'netbox.inventory.template.truncated'
+	static final String TEMPLATE_UNAVAILABLE = 'netbox.inventory.template.unavailable'
+	static final String SUMMARY_GPUS_ESTIMATE = 'netbox.inventory.summary.gpus.estimate'
 
 	// some exceptions (ConnectException) carry no message
 	static String describe(Throwable e, MorpheusLocalizationService localization = null) {

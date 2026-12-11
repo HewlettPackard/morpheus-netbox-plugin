@@ -28,12 +28,13 @@ class NetBoxInventorySourceSpec extends Specification {
 		expect:
 		new java.text.MessageFormat(bundle[key] as String).format(args as Object[]) == expected
 
+		// string args, as the appliance localization service passes them
 		where:
-		key                               | args      | expected
-		'netbox.inventory.gpu.complete'   | [20]      | '20 GPUs'
-		'netbox.inventory.gpu.partial'    | [16, 1, 3] | '16+ GPUs (1 of 3 nodes has no GPU count)'
-		'netbox.inventory.gpu.partial'    | [8, 2, 3] | '8+ GPUs (2 of 3 nodes have no GPU count)'
-		'netbox.inventory.gpu.none'       | []        | 'unknown'
+		key                                   | args              | expected
+		'netbox.inventory.gpu.complete'       | ['20']            | '20 GPUs'
+		'netbox.inventory.gpu.partial.one'    | ['16', '1', '3']  | '16+ GPUs (1 of 3 nodes has no GPU count)'
+		'netbox.inventory.gpu.partial.other'  | ['8', '2', '3']   | '8+ GPUs (2 of 3 nodes have no GPU count)'
+		'netbox.inventory.gpu.none'           | []                | 'unknown'
 	}
 
 	void "map builds records for every kind with GPU counts from the device type"() {
@@ -152,6 +153,60 @@ class NetBoxInventorySourceSpec extends Specification {
 
 		expect:
 		NetBoxInventorySource.map(data).byKind('node').isEmpty()
+	}
+
+	void "a gpu-node blade installed in a chassis bay is kept and counted"() {
+		given:
+		Map data = composerData()
+		data.nodes << [id: 40, name: 'blade01', device_type: [id: 12], role: [slug: 'gpu-node'], parent_device: [id: 900, name: 'chassis01'],
+			cluster: [id: 8, name: 'typed'], custom_fields: [:]]
+
+		when:
+		InventorySnapshot snap = NetBoxInventorySource.map(data)
+		InventoryRecord blade = snap.byKind('node').find { it.name == 'blade01' }
+
+		then:
+		blade.numberValue == 8d
+		snap.byKind('cluster').find { it.externalId == '8' }.numberValue == 16d
+	}
+
+	@Unroll
+	void "DEVICE_KIND #kind is a GPU type regardless of case"() {
+		expect:
+		NetBoxInventorySource.isGpuType([custom_fields: [DEVICE_KIND: kind]]) == expected
+
+		where:
+		kind              | expected
+		'GPU'             | true
+		'gpu'             | true
+		'Gpu '            | true
+		[value: 'gpu']    | true
+		'SERVER'          | false
+		null              | false
+	}
+
+	void "lowercase gpu kind children are counted and never listed as nodes"() {
+		given:
+		Map data = composerData()
+		data.deviceTypes[0].custom_fields.DEVICE_KIND = 'gpu'
+
+		when:
+		Map<String, InventoryRecord> nodes = NetBoxInventorySource.map(data).byKind('node').collectEntries { [(it.name): it] }
+
+		then:
+		nodes.keySet() == ['node01', 'node02', 'node03', 'node04'] as Set
+		nodes.node01.rawData.gpuCountSource == 'children'
+	}
+
+	void "GPU kind types with no bay mapping a GPU child produce a shape warning with counts"() {
+		given:
+		Map data = composerData()
+
+		expect:
+		NetBoxInventorySource.gpuShapeWarning(data.deviceTypes, [[id: 1, device: [id: 21], installed_device: null]], data.gpuDevices, [:]) ==
+			'NetBox has GPU device types but no device bay maps a GPU device to a parent (1 bays, 16 GPU devices); GPU counts fall back to device type GPU_COUNT'
+		NetBoxInventorySource.gpuShapeWarning(data.deviceTypes, data.deviceBays, data.gpuDevices, [(21L): [[id: 100]]]) == null
+		NetBoxInventorySource.gpuShapeWarning([[id: 11, custom_fields: [DEVICE_KIND: 'SERVER']]], [], [], [:]) == null
 	}
 
 	void "next links are made relative to the configured base url, including a path prefix"() {

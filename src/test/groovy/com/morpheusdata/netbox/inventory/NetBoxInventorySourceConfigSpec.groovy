@@ -4,6 +4,7 @@ import com.morpheusdata.model.AccountIntegration
 import groovy.json.JsonOutput
 import com.sun.net.httpserver.HttpServer
 import spock.lang.Specification
+import spock.lang.Unroll
 
 class NetBoxInventorySourceConfigSpec extends Specification {
 
@@ -51,5 +52,26 @@ class NetBoxInventorySourceConfigSpec extends Specification {
 		InventoryException e = thrown()
 		e.messageArgs == ['403', '/api/status/']
 		seenAuth == 'Token api-token'
+	}
+
+	@Unroll
+	void "missing #missing fails with #key before any HTTP call"() {
+		given:
+		AccountIntegration integration = new AccountIntegration(serviceUrl: url == 'BASE' ? base : url, serviceToken: token)
+
+		when:
+		new NetBoxInventorySource().verify(integration)
+
+		then:
+		InventoryException e = thrown()
+		e.messageKey == key
+		seenAuth == null
+
+		where:
+		missing | url    | token | key
+		'url'   | null   | 't'   | 'netbox.inventory.error.missingUrl'
+		'url'   | '  '   | 't'   | 'netbox.inventory.error.missingUrl'
+		'token' | 'BASE' | null  | 'netbox.inventory.error.missingToken'
+		'token' | 'BASE' | ''    | 'netbox.inventory.error.missingToken'
 	}
 }

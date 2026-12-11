@@ -1,8 +1,11 @@
 package com.morpheusdata.netbox.inventory
 
+import groovy.util.logging.Slf4j
+
 /**
  * Counts of synced inventory, built from a snapshot or from stored rows, and rendered with plural-safe keys.
  */
+@Slf4j
 class InventorySummary {
 
 	int tenants
@@ -12,12 +15,13 @@ class InventorySummary {
 	int sites
 	long gpusKnown
 	int nodesWithoutGpuCount
+	int nodesFromDeviceType
 
 	static InventorySummary of(InventorySnapshot snapshot) {
-		return build(snapshot.records.collect { [it.kind, it.numberValue] }, snapshot.sites.size())
+		return build(snapshot.records.collect { [it.kind, it.numberValue, it.rawData?.gpuCountSource] }, snapshot.sites.size())
 	}
 
-	// rows: [kind, numberValue] pairs
+	// rows: [kind, numberValue, node gpuCountSource]
 	static InventorySummary build(List<List> rows, int siteCount) {
 		InventorySummary rtn = new InventorySummary(sites: siteCount)
 		for(List row in rows) {
@@ -32,13 +36,23 @@ class InventorySummary {
 					} else {
 						rtn.gpusKnown += (row[1] as Number).longValue()
 					}
+					if(row.size() > 2 && row[2] == NetBoxInventorySource.SOURCE_DEVICE_TYPE) {
+						rtn.nodesFromDeviceType++
+					}
 					break
+				default:
+					log.warn("Unknown inventory category ${row[0]} ignored in summary")
 			}
 		}
 		return rtn
 	}
 
 	String gpuText(Closure<String> localized) {
+		String text = countText(localized)
+		return nodesFromDeviceType > 0 ? localized(InventoryErrors.SUMMARY_GPUS_ESTIMATE, [text]) : text
+	}
+
+	protected String countText(Closure<String> localized) {
 		if(nodes > 0 && nodesWithoutGpuCount == nodes) {
 			return localized(InventoryErrors.SUMMARY_GPUS_UNKNOWN, null)
 		}

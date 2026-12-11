@@ -5,11 +5,13 @@ import com.morpheusdata.core.Plugin
 import com.morpheusdata.core.data.DataQuery
 import com.morpheusdata.core.providers.AbstractGenericIntegrationProvider
 import com.morpheusdata.model.AccountIntegration
+import com.morpheusdata.model.ComputeSite
 import com.morpheusdata.model.Icon
 import com.morpheusdata.model.OptionType
 import com.morpheusdata.model.ReferenceData
 import com.morpheusdata.response.ServiceResponse
 import com.morpheusdata.views.HTMLResponse
+import groovy.json.JsonSlurper
 import groovy.util.logging.Slf4j
 
 /**
@@ -67,19 +69,48 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 		StringBuilder html = new StringBuilder("<p>${escape(localized(InventoryErrors.TEMPLATE_SUMMARY, [integration.name]))}</p>")
 		Long accountId = integration.account?.id
 		if(accountId) {
-			DataQuery query = new DataQuery().withFilter('account.id', accountId)
-				.withFilter('category', 'in', InventoryWriter.KINDS.collect { InventoryWriter.CATEGORY_PREFIX + it })
-			query.max = TEMPLATE_ROW_LIMIT
-			List<ReferenceData> rows = morpheus.services.referenceData.list(query) ?: []
-			int siteCount = (morpheus.services.computeSite.list(new DataQuery().withFilter('account.id', accountId)) ?: [])
-				.count { it.code?.startsWith(InventoryWriter.SITE_CODE_PREFIX) } as int
-			InventorySummary summary = InventorySummary.build(rows.collect { [it.category?.substring(InventoryWriter.CATEGORY_PREFIX.length()), it.numberValue] }, siteCount)
-			html << "<p>${escape(localized(InventoryErrors.TEMPLATE_COUNTS, summary.parts(this.&localized)))}</p>"
-			if(rows.size() >= TEMPLATE_ROW_LIMIT) {
-				html << "<p>${escape(localized(InventoryErrors.TEMPLATE_TRUNCATED, [TEMPLATE_ROW_LIMIT.toString()]))}</p>"
+			try {
+				html << storedCounts(accountId)
+			} catch(Exception e) {
+				log.error("NetBox inventory counts unavailable for integration ${integration.name} (${integration.id})", e)
+				html << "<p>${escape(localized(InventoryErrors.TEMPLATE_UNAVAILABLE))}</p>"
 			}
 		}
 		HTMLResponse.success(html.toString())
+	}
+
+	protected String storedCounts(Long accountId) {
+		DataQuery query = new DataQuery().withFilter('account.id', accountId)
+			.withFilter('category', 'in', InventoryWriter.KINDS.collect { InventoryWriter.CATEGORY_PREFIX + it })
+		query.max = TEMPLATE_ROW_LIMIT
+		List<ReferenceData> rows = morpheus.services.referenceData.list(query)
+		DataQuery siteQuery = new DataQuery().withFilter('account.id', accountId)
+		siteQuery.max = TEMPLATE_ROW_LIMIT
+		List<ComputeSite> sites = morpheus.services.computeSite.list(siteQuery)
+		// null means the read failed, not that nothing is stored
+		if(rows == null || sites == null) {
+			throw new IllegalStateException("stored rows or sites read returned null")
+		}
+		int siteCount = sites.count { it.code?.startsWith(InventoryWriter.SITE_CODE_PREFIX) } as int
+		InventorySummary summary = InventorySummary.build(rows.collect { [it.category?.substring(InventoryWriter.CATEGORY_PREFIX.length()), it.numberValue, gpuCountSource(it)] }, siteCount)
+		StringBuilder html = new StringBuilder("<p>${escape(localized(InventoryErrors.TEMPLATE_COUNTS, summary.parts(this.&localized)))}</p>")
+		if(rows.size() >= TEMPLATE_ROW_LIMIT) {
+			html << "<p>${escape(localized(InventoryErrors.TEMPLATE_TRUNCATED, [TEMPLATE_ROW_LIMIT.toString()]))}</p>"
+		}
+		return html.toString()
+	}
+
+	protected static String gpuCountSource(ReferenceData row) {
+		if(!row.rawData) {
+			return null
+		}
+		try {
+			def raw = new JsonSlurper().parseText(row.rawData)
+			return raw instanceof Map ? raw.gpuCountSource?.toString() : null
+		} catch(Exception e) {
+			log.debug("Unreadable rawData on ${row.category} row: ${e.message}")
+			return null
+		}
 	}
 
 	protected static String escape(String s) {
@@ -123,8 +154,17 @@ class NetBoxInventoryProvider extends AbstractGenericIntegrationProvider {
 			fail(integration, InventoryErrors.WRITE, e)
 			return
 		}
-		String summary = localized(InventoryErrors.SUMMARY_SYNCED, InventorySummary.of(snapshot).parts(this.&localized))
+		String summary = null
+		try {
+			summary = syncSummary(snapshot)
+		} catch(Exception e) {
+			log.error("NetBox inventory sync summary failed for ${integration.name}", e)
+		}
 		morpheus.async.integration.updateAccountIntegrationStatus(integration, AccountIntegration.Status.ok, summary).blockingAwait()
+	}
+
+	protected String syncSummary(InventorySnapshot snapshot) {
+		return localized(InventoryErrors.SUMMARY_SYNCED, InventorySummary.of(snapshot).parts(this.&localized))
 	}
 
 	// tenant matching and server links read across tenants, so only the master tenant may own this integration
