@@ -29,6 +29,32 @@ Morpheus synchronises the following NetBox resources for inventory:
 - Prefixes (`/api/ipam/prefixes/`)
 - IP address allocations
 
+### AI Factory Inventory
+
+A **NetBox Inventory** integration (master tenant only) syncs tenants, racks, clusters and `gpu-node` devices into ReferenceData (categories `aif.netbox.tenant`, `aif.netbox.rack`, `aif.netbox.cluster`, `aif.netbox.node`; match `aif.netbox.%`) and NetBox sites into ComputeSite rows (code `aif.netbox.site.<id>`).
+
+Node GPU count follows the Composer NetBox importer: the number of GPU child devices installed in the node's device bays (`/api/dcim/device-bays/` `device` and `installed_device`, where the child's device type has custom field `DEVICE_KIND` = `GPU`, such as `<node>-GPU<N>` of type H200). GPU model is the child device type model, else the device custom field `GPU_MODEL`. A node with no GPU children falls back to the device type custom field `GPU_COUNT`, else the count is unknown. Node `rawData.gpuCountSource` is `children`, `deviceType` or `none`; GPU child devices are never synced as nodes; `gpu-node` devices installed in a parent bay (blades) are. `DEVICE_KIND` is compared case-insensitively. When GPU device types exist but no bay maps a GPU child to a parent, refresh logs a warning with bay and GPU device counts.
+
+A node row links to a Morpheus server (`refType` `ComputeServer`) only when the node has a NetBox tenant, that tenant matches a Morpheus account (by slug or name, as for tenant rows), and exactly one server in that account has the node's name. This relies on Composer naming the server like the NetBox device. Servers in other accounts are never linked, even with the same name. Node `rawData.linkStatus` gives the reason: `linked`, `noTenant`, `tenantUnmatched`, `noServer` or `ambiguous` (several servers share the name). The lookup is one name query per matched account per refresh.
+
+Cluster GPU data is stored as structured values, never as display text:
+
+- `value`: `complete` (every node has a GPU count), `partial` (some do) or `none` (no node has one, or no nodes)
+- `numberValue`: sum of the known GPU counts (null for `none`)
+- `rawData`: `nodes`, `nodesWithoutGpuCount`, `missingGpuCountDeviceTypes` (device type slugs of nodes with no GPU children and no `GPU_COUNT`), `gpuCountSource` (node count per source)
+
+Readers format it with the plugin bundle keys: `netbox.inventory.gpu.complete` with `{0}` total (`20 GPUs`), `netbox.inventory.gpu.partial.one` or `.other` (by nodesWithoutGpuCount) with total, nodesWithoutGpuCount, nodes as strings (`16+ GPUs (1 of 3 nodes has no GPU count)`), and `netbox.inventory.gpu.none` (`unknown`).
+
+Sync summary: a successful refresh sets the integration status message to the counts just written, for example `Synced 2 tenants, 3 GPU nodes (16+ GPUs), 1 cluster, 1 rack, 1 site` (keys `netbox.inventory.summary.*`, with `.one` and `.other` plural forms). The GPU text is the known total, with `+` when any node has no GPU count, or `unknown GPUs` when no node has one, followed by `(device type estimate)` when any node count came from the device type `GPU_COUNT`. A failed refresh keeps its error message. The integration detail page shows the same counts read from the stored rows and sites of the integration's account (one read bounded at 10000 rows, with a note when the bound is reached), so after a failure it still shows the last good data. If those reads fail, the page shows `Stored inventory counts unavailable` instead of counts. The detail page does not show last sync time or status: plugin-api 1.7 `AccountIntegration` carries neither; the integrations list shows them.
+
+Limitations:
+
+- The integration must belong to the master tenant; verify and refresh fail with an error otherwise, because tenant matching reads across tenants.
+- Tenants are matched by name or subdomain through the user list (plugin-api 1.7 has no account service), so a tenant with no users does not match.
+- A fetch or write failure keeps the last good data and sets the integration status to error. This includes a failed tenant lookup and an empty NetBox answer for a category (or sites) that has rows in Morpheus; emptying a category on purpose therefore needs its rows removed by hand.
+- Verify and refresh fail before any request when the URL or API token is not set.
+- Deleting the integration leaves its rows and sites in place.
+
 ---
 
 ## Requirements
